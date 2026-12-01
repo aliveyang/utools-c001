@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { loadImage, releaseImage, retainImage } from '../utils/image-cache.js'
+import { getCachedImage, loadImage, releaseImage, retainImage } from '../utils/image-cache.js'
 import { whenNearViewport } from '../utils/lazy.js'
 import { avatarPlaceholder, imagePlaceholder } from '../utils/placeholder.js'
 
@@ -28,7 +28,7 @@ function releaseHeld() {
   heldBlob = ''
 }
 
-async function load(src) {
+async function load(src, { force = false } = {}) {
   const current = ++sequence
   releaseHeld()
   if (!src) {
@@ -36,9 +36,19 @@ async function load(src) {
     status.value = 'idle'
     return
   }
+  if (!force) {
+    const cached = getCachedImage(src, props.thumb)
+    if (cached) {
+      retainImage(cached)
+      heldBlob = cached
+      resolved.value = cached
+      status.value = 'loaded'
+      return
+    }
+  }
   resolved.value = fallbackUrl.value
   status.value = 'loading'
-  const value = await loadImage(src, props.thumb)
+  const value = await loadImage(src, props.thumb, { force })
   if (unmounted || current !== sequence) return
   if (value) {
     retainImage(value)
@@ -68,7 +78,7 @@ function onError() {
 function onClick(event) {
   if (status.value === 'error' && props.src) {
     event.stopPropagation()
-    load(props.src)
+    load(props.src, { force: true })
   }
 }
 

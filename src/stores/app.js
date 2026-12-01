@@ -11,6 +11,7 @@ export const appState = reactive({
   toast: null,
   refreshTick: 0,
   detailRefreshTick: 0,
+  detailForceRefresh: false,
   searchFocusTick: 0,
 })
 
@@ -44,6 +45,7 @@ export function openDetail(detail) {
     }
   }
   appState.detail = next
+  appState.detailForceRefresh = false
   appState.detailTitle = detail.title ? String(detail.title).trim() : ''
 }
 
@@ -54,12 +56,14 @@ export function backDetail() {
   }
   const prev = appState.detailStack.pop()
   appState.detailTitle = prev.title || ''
+  appState.detailForceRefresh = false
   appState.detail = { type: prev.type, id: prev.id, ...(prev.rid ? { rid: prev.rid } : {}) }
   return true
 }
 
 export function closeDetail() {
   appState.detail = null
+  appState.detailForceRefresh = false
   appState.detailTitle = ''
   appState.detailStack = []
 }
@@ -99,5 +103,6 @@ export function bumpRefresh() {
 }
 
 export function bumpDetailRefresh() {
+  appState.detailForceRefresh = true
   appState.detailRefreshTick += 1
 }

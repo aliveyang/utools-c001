@@ -10,12 +10,14 @@ import { setDetailTitle } from '../stores/app.js'
 
 const props = defineProps({
   tag: { type: String, required: true },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const detail = ref(null)
 const loading = ref(false)
 const error = ref('')
 const activeKey = ref('topic:0')
+const initialFeedForce = ref(props.forceRefresh)
 let loadSeq = 0
 let unmounted = false
 
@@ -28,15 +30,17 @@ const fetcher = computed(() => {
     tabKey: activeKey.value,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   })
 })
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
+  initialFeedForce.value = Boolean(force)
   try {
-    const res = await api.topicDetail({ tag: props.tag })
+    const res = await api.topicDetail({ tag: props.tag, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw new Error(res.message)
     if (!res || !res.data) throw new Error('话题不存在')
@@ -62,8 +66,8 @@ async function load() {
   }
 }
 
-watch(() => props.tag, load)
-onMounted(load)
+watch(() => props.tag, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -73,7 +77,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="topic-detail">
     <LoadingState v-if="loading" text="加载话题…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="detail">
       <header class="topic-head">
@@ -96,7 +100,7 @@ onBeforeUnmount(() => {
           type="button"
           class="topic-tab"
           :class="{ active: activeKey === 'topic:' + index }"
-          @click="activeKey = 'topic:' + index"
+          @click="initialFeedForce = false; activeKey = 'topic:' + index"
         >
           {{ tab.title }}
         </button>
@@ -106,6 +110,8 @@ onBeforeUnmount(() => {
         v-if="fetcher"
         :key="props.tag + ':' + activeKey"
         :fetcher="fetcher"
+        :cache-key="'topic-disc:' + props.tag + ':' + activeKey"
+        :force-initial="initialFeedForce"
         :listen-global-refresh="false"
         empty-text="该话题暂无讨论"
       />

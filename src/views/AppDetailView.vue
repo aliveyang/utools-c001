@@ -17,6 +17,7 @@ import { relativeTime } from '../utils/time.js'
 
 const props = defineProps({
   id: { type: String, required: true },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -35,6 +36,7 @@ const paginator = createPaginator({
     sort: commentSort.value,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   }),
 })
 const { state, refresh, loadMore } = paginator
@@ -60,18 +62,18 @@ function formatDownloads(num) {
   return n + ' 次下载'
 }
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const res = await api.apkDetail({ id: props.id })
+    const res = await api.apkDetail({ id: props.id, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw businessError(res)
     if (!res || !res.data) throw new Error('应用不存在')
     detail.value = res.data
     if (res.data.title) setDetailTitle(res.data.title)
-    refresh()
+    refresh({ force: Boolean(force) })
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载应用失败'
@@ -91,8 +93,8 @@ function open(target) {
   openTarget(target, router)
 }
 
-watch(() => props.id, load)
-onMounted(load)
+watch(() => props.id, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -102,7 +104,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-detail">
     <LoadingState v-if="loading" text="加载应用…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="detail">
       <header class="app-head">
@@ -169,7 +171,7 @@ onBeforeUnmount(() => {
         <ErrorState
           v-if="state.error && !state.items.length"
           :message="state.error.message"
-          @retry="refresh"
+          @retry="refresh({ force: true })"
         />
         <div v-if="state.error && state.items.length" class="inline-error">
           <span>{{ state.error.message }}</span>

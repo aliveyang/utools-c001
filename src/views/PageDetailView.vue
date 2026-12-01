@@ -15,6 +15,7 @@ import { openTarget } from '../utils/navigation.js'
 const props = defineProps({
   pageKey: { type: String, required: true },
   title: { type: String, default: '' },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -22,6 +23,7 @@ const loading = ref(false)
 const error = ref('')
 const subTabs = ref([])
 const activeSubKey = ref('')
+const initialFeedForce = ref(props.forceRefresh)
 let loadSeq = 0
 let unmounted = false
 
@@ -30,6 +32,7 @@ const paginator = createPaginator({
     key: props.pageKey,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   }),
 })
 const { state, refresh, loadMore, restore } = paginator
@@ -40,6 +43,7 @@ const subFetcher = computed(() => {
     key: activeSubKey.value,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   })
 })
 
@@ -62,15 +66,16 @@ function open(target) {
   openTarget(target, router)
 }
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
   subTabs.value = []
   activeSubKey.value = ''
+  initialFeedForce.value = Boolean(force)
   if (props.title) setDetailTitle(props.title)
   try {
-    const res = await api.pageByKey({ key: props.pageKey, page: 1 })
+    const res = await api.pageByKey({ key: props.pageKey, page: 1, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw businessError(res)
     const list = Array.isArray(res && res.data) ? res.data : []
@@ -111,8 +116,8 @@ async function load() {
   }
 }
 
-watch(() => props.pageKey, load)
-onMounted(load)
+watch(() => props.pageKey, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -122,7 +127,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page-detail">
     <LoadingState v-if="loading" text="加载专题…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="subTabs.length">
       <div class="sub-tabs">
@@ -132,7 +137,7 @@ onBeforeUnmount(() => {
           type="button"
           class="sub-tab"
           :class="{ active: activeSubKey === tab.key }"
-          @click="activeSubKey = tab.key"
+          @click="initialFeedForce = false; activeSubKey = tab.key"
         >
           {{ tab.title }}
         </button>
@@ -141,6 +146,8 @@ onBeforeUnmount(() => {
         v-if="subFetcher"
         :key="activeSubKey"
         :fetcher="subFetcher"
+        :cache-key="'page-sub:' + activeSubKey"
+        :force-initial="initialFeedForce"
         :listen-global-refresh="false"
         empty-text="该分类暂无内容"
       />
@@ -153,13 +160,13 @@ onBeforeUnmount(() => {
         :item="item"
         compact
         @open="open"
-        @refresh="load"
+        @refresh="load(true)"
       />
       <LoadingState v-if="state.loading" />
       <ErrorState
         v-if="state.error && !state.items.length"
         :message="state.error.message"
-        @retry="refresh"
+        @retry="refresh({ force: true })"
       />
       <div v-if="state.error && state.items.length" class="inline-error">
         <span>{{ state.error.message }}</span>

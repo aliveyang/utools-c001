@@ -3,7 +3,7 @@ import { normalizeImageUrl } from './links.js'
 
 const cache = new Map()
 const refCounts = new Map()
-const MAX_ENTRIES = 200
+const MAX_ENTRIES = 500
 
 function dataUrlToBlob(dataUrl) {
   // 允许 data:image/svg+xml;charset=utf-8,... 这类带额外参数的 URL，不能只认 ;base64。
@@ -76,7 +76,31 @@ export function releaseImage(url) {
   }
 }
 
-export function loadImage(rawUrl, thumb = false) {
+export function getCachedImage(rawUrl, thumb = false) {
+  const url = normalizeImageUrl(rawUrl)
+  if (!url) return ''
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url
+
+  const key = (thumb ? 't:' : 'f:') + url
+  const hit = cache.get(key)
+  if (hit && hit.url) {
+    cache.delete(key)
+    cache.set(key, hit)
+    return hit.url
+  }
+  if (thumb) {
+    const originKey = 'f:' + url
+    const originHit = cache.get(originKey)
+    if (originHit && originHit.url) {
+      cache.delete(originKey)
+      cache.set(originKey, originHit)
+      return originHit.url
+    }
+  }
+  return ''
+}
+
+export function loadImage(rawUrl, thumb = false, { force = false } = {}) {
   const url = normalizeImageUrl(rawUrl)
   if (!url) return Promise.resolve(null)
   // blob/data 是已就绪结果，直接展示，不再送回 preload。
@@ -84,15 +108,29 @@ export function loadImage(rawUrl, thumb = false) {
   if (url.startsWith('data:')) return Promise.resolve(url)
 
   const key = (thumb ? 't:' : 'f:') + url
-  const hit = cache.get(key)
-  if (hit) {
-    cache.delete(key)
-    cache.set(key, hit)
-    return hit.promise
+  if (force) {
+    const existing = cache.get(key)
+    if (existing) evict(key, existing)
+  } else {
+    const hit = cache.get(key)
+    if (hit) {
+      cache.delete(key)
+      cache.set(key, hit)
+      return hit.promise
+    }
+    if (thumb) {
+      const originKey = 'f:' + url
+      const originHit = cache.get(originKey)
+      if (originHit && originHit.url) {
+        cache.delete(originKey)
+        cache.set(originKey, originHit)
+        return originHit.promise
+      }
+    }
   }
 
   const entry = { url: '', promise: null }
-  entry.promise = api.image(url, thumb)
+  entry.promise = api.image(url, thumb, force)
     .then((res) => {
       const blobUrl = responseToBlobUrl(res)
       if (!blobUrl) return null

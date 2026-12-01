@@ -14,6 +14,7 @@ import { loadImage, releaseImage, retainImage } from '../utils/image-cache.js'
 
 const props = defineProps({
   uid: { type: String, required: true },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -27,7 +28,12 @@ let unmounted = false
 let heldCover = ''
 
 const paginator = createPaginator({
-  fetchPage: (params) => api.userFeeds({ uid: props.uid, page: params.page, lastItem: params.lastItem }),
+  fetchPage: (params) => api.userFeeds({
+    uid: props.uid,
+    page: params.page,
+    lastItem: params.lastItem,
+    force: Boolean(params.force),
+  }),
 })
 const { state, refresh, loadMore } = paginator
 
@@ -52,19 +58,19 @@ watch(cover, async (url) => {
   coverData.value = blobUrl
 }, { immediate: true })
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const res = await api.userSpace({ uid: props.uid })
+    const res = await api.userSpace({ uid: props.uid, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw new Error(res.message)
     if (!res || !res.data) throw new Error('用户不存在')
     space.value = res.data
     const name = res.data.displayUsername || res.data.username || ''
     if (name) setDetailTitle(name)
-    refresh()
+    refresh({ force: Boolean(force) })
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载用户失败'
@@ -80,8 +86,8 @@ function open(target) {
   openTarget(target, router)
 }
 
-watch(() => props.uid, load)
-onMounted(load)
+watch(() => props.uid, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -93,7 +99,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="user-detail">
     <LoadingState v-if="loading" text="加载用户…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="space">
       <div
@@ -131,7 +137,7 @@ onBeforeUnmount(() => {
       <ErrorState
         v-if="state.error && !state.items.length"
         :message="state.error.message"
-        @retry="refresh"
+        @retry="refresh({ force: true })"
       />
       <div v-if="state.error && state.items.length" class="inline-error">
         <span>{{ state.error.message }}</span>

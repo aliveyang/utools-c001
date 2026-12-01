@@ -1,7 +1,9 @@
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
+import { EventEmitter } from 'node:events'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -83,5 +85,77 @@ describe('images', () => {
     await expect(images.getImage(url)).rejects.toThrow()
     expect(fs.existsSync(binPath)).toBe(false)
     expect(fs.existsSync(metaPath)).toBe(false)
+  })
+
+  it('reuses cached origin image when requesting thumbnail and throttles touchedAt writes', async () => {
+    images.configure({ cacheDir: diskCacheDir, maxDiskBytes: 1024 * 1024, diskTtlMs: 60_000 })
+    images.clearCache()
+
+    const originUrl = 'https://image.coolapk.com/feed/origin-reuse.jpg'
+    const hash = crypto.createHash('sha256').update(originUrl).digest('hex')
+    const bin = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const recentTouch = Date.now() - 1000
+    const metaPath = path.join(diskCacheDir, hash + '.json')
+    fs.writeFileSync(path.join(diskCacheDir, hash + '.bin'), bin)
+    fs.writeFileSync(metaPath, JSON.stringify({
+      mime: 'image/jpeg',
+      bytes: bin.length,
+      expiresAt: Date.now() + 60_000,
+      touchedAt: recentTouch,
+    }))
+
+    // 请求缩略图时可直接命中已缓存的原图，避免再次请求服务器
+    const thumbHit = await images.getImage(originUrl, { thumb: true, binary: true })
+    expect(Buffer.from(thumbHit.bytes)).toEqual(bin)
+
+    await new Promise((r) => setTimeout(r, 30))
+    const savedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+    expect(savedMeta.touchedAt).toBe(recentTouch)
+  })
+
+  it('caches 404 image failures briefly and allows bypassing via force=true', async () => {
+    images.configure({ cacheDir: diskCacheDir, maxDiskBytes: 1024 * 1024, diskTtlMs: 60_000 })
+    images.clearCache()
+
+    let networkCalls = 0
+    const spy = vi.spyOn(https, 'get').mockImplementation((_opts, cb) => {
+      networkCalls += 1
+      const req = new EventEmitter()
+      req.destroy = () => {}
+      const res = new EventEmitter()
+      res.resume = () => {}
+      if (networkCalls <= 2) {
+        // 第 1 次为 .s.jpg 试探，第 2 次为原图回退，均返回 404
+        res.statusCode = 404
+        res.headers = {}
+        queueMicrotask(() => cb(res))
+      } else {
+        res.statusCode = 200
+        res.headers = { 'content-type': 'image/png' }
+        queueMicrotask(() => {
+          cb(res)
+          res.emit('data', Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+          res.emit('end')
+        })
+      }
+      return req
+    })
+
+    try {
+      const targetUrl = 'https://image.coolapk.com/feed/neg-cache-test.jpg'
+      await expect(images.getImage(targetUrl, { thumb: true })).rejects.toThrow(/404/)
+      expect(networkCalls).toBe(2)
+
+      // 负缓存生效：再次请求不再触发网络
+      await expect(images.getImage(targetUrl, { thumb: true })).rejects.toThrow(/404/)
+      expect(networkCalls).toBe(2)
+
+      // force=true 绕过负缓存并成功回源更新
+      const recovered = await images.getImage(targetUrl, { thumb: true, binary: true, force: true })
+      expect(recovered.mime).toBe('image/png')
+      expect(networkCalls).toBe(3)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

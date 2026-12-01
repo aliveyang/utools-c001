@@ -15,6 +15,7 @@ const props = defineProps({
   emptyText: { type: String, default: '这里什么也没有' },
   cacheKey: { type: String, default: '' },
   listenGlobalRefresh: { type: Boolean, default: true },
+  forceInitial: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -55,10 +56,10 @@ function saveToCache() {
   })
 }
 
-async function handleRefresh() {
+async function handleRefresh(force = false) {
   if (props.cacheKey) deleteFeedCache(props.cacheKey)
   cachedScrollTop = 0
-  await refresh()
+  await refresh({ force: Boolean(force) })
   saveToCache()
 }
 
@@ -110,18 +111,20 @@ onMounted(async () => {
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
   }
 
-  const cached = props.cacheKey ? getFeedCache(props.cacheKey) : null
-  if (cached && restore(cached.paginator)) {
-    cachedScrollTop = cached.scrollTop || 0
-    await nextTick()
-    if (scrollEl && cachedScrollTop > 0) {
-      scrollEl.scrollTop = cachedScrollTop
-      onScroll()
+  if (!props.forceInitial) {
+    const cached = props.cacheKey ? getFeedCache(props.cacheKey) : null
+    if (cached && restore(cached.paginator)) {
+      cachedScrollTop = cached.scrollTop || 0
+      await nextTick()
+      if (scrollEl && cachedScrollTop > 0) {
+        scrollEl.scrollTop = cachedScrollTop
+        onScroll()
+      }
+      return
     }
-    return
   }
 
-  await handleRefresh()
+  await handleRefresh(props.forceInitial)
 })
 
 onBeforeUnmount(() => {
@@ -135,7 +138,7 @@ onBeforeUnmount(() => {
 
 watch(() => appState.refreshTick, () => {
   // 首页/搜索被 KeepAlive 缓存时 DOM 会移出文档；隐藏页不应因顶栏刷新而预取。
-  if (props.listenGlobalRefresh && rootRef.value?.isConnected) handleRefresh()
+  if (props.listenGlobalRefresh && rootRef.value?.isConnected) handleRefresh(true)
 })
 </script>
 
@@ -144,7 +147,7 @@ watch(() => appState.refreshTick, () => {
     <ErrorState
       v-if="state.error && !state.items.length"
       :message="state.error.message"
-      @retry="handleRefresh"
+      @retry="handleRefresh(true)"
     />
     <EmptyState
       v-else-if="!state.loading && state.end && !state.items.length"
@@ -156,7 +159,7 @@ watch(() => appState.refreshTick, () => {
         :key="idOf(item)"
         :item="item"
         @open="open"
-        @refresh="handleRefresh"
+        @refresh="handleRefresh(true)"
       />
 
       <LoadingState v-if="state.loading" />
@@ -179,7 +182,7 @@ watch(() => appState.refreshTick, () => {
 
       <div v-if="state.capped" class="end muted">
         已达单页上限（300 条），
-        <button class="link-btn" type="button" @click="handleRefresh">点击刷新</button>
+        <button class="link-btn" type="button" @click="handleRefresh(true)">点击刷新</button>
         查看最新
       </div>
       <div v-else-if="state.end && state.items.length" class="end muted">没有更多了</div>

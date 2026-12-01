@@ -114,18 +114,23 @@ function createStore({ createDevice } = {}) {
   }
 
   function clearCache() {
-    const dir = path.join(tempRoot, 'cache')
-    try {
-      for (const name of fs.readdirSync(dir)) {
-        if (!name.endsWith('.json')) continue
-        try {
-          fs.unlinkSync(path.join(dir, name))
-        } catch {
-          // ignore
+    const dirs = [
+      path.join(tempRoot, 'cache'),
+      path.join(tempRoot, 'cache', 'api'),
+    ]
+    for (const dir of dirs) {
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          if (!name.endsWith('.json') && !name.endsWith('.tmp')) continue
+          try {
+            fs.unlinkSync(path.join(dir, name))
+          } catch {
+            // ignore
+          }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 

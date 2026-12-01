@@ -102,11 +102,11 @@ function install() {
       feed: (params) => call('home.feed', params, ({ page = 1 } = {}) => ({
         data: pageOf(homeFeed.concat(homeFeed), page),
       })),
-      topicTabs: () => call('home.topicTabs', {}, () => topicTabs),
+      topicTabs: (params) => call('home.topicTabs', params, () => topicTabs),
       topicFeed: (params) => call('home.topicFeed', params, ({ page = 1 } = {}) => ({ data: pageOf(homeFeed.concat(homeFeed), page) })),
     },
     product: {
-      categories: () => call('product.categories', {}, () => productTabs),
+      categories: (params) => call('product.categories', params, () => productTabs),
       detail: (params) => call('product.detail', params, () => ({ data: productDetail })),
       discussions: (params) => call('product.discussions', params, ({ page = 1 } = {}) => ({ data: pageOf(homeFeed.concat(homeFeed), page) })),
     },

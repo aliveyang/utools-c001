@@ -8,11 +8,14 @@ const { HttpError } = require('./http.cjs')
 const { getTempRoot } = require('./local-store.cjs')
 
 const MAX_BYTES = 5 * 1024 * 1024
-const MAX_CACHE_BYTES = 32 * 1024 * 1024
-const DEFAULT_MAX_DISK_BYTES = 100 * 1024 * 1024
-const DEFAULT_DISK_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_CACHE_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_DISK_BYTES = 200 * 1024 * 1024
+const DEFAULT_DISK_TTL_MS = 14 * 24 * 60 * 60 * 1000
+const DISK_TOUCH_THROTTLE_MS = 6 * 60 * 60 * 1000
+const FAILED_TTL_MS = 2 * 60 * 1000
+const FAILED_MAX = 200
 const MAX_CONCURRENCY = 6
-const CACHE_MAX = 120
+const CACHE_MAX = 300
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
   'image/jpg',
@@ -30,6 +33,8 @@ const agent = new https.Agent({ keepAlive: true, maxSockets: MAX_CONCURRENCY })
 
 const cache = new Map()
 const inflight = new Map()
+const failedCache = new Map()
+const keyVersions = new Map()
 let cacheBytes = 0
 let active = 0
 const waiters = []
@@ -302,7 +307,7 @@ async function writeAtomic(filePath, content) {
   }
 }
 
-async function readDiskEntry(key, gen) {
+async function readDiskEntry(key, gen, memTtlMs = 30 * 60 * 1000) {
   if (!diskDir || maxDiskBytes <= 0) return null
   const { bin, meta } = diskPaths(key)
   try {
@@ -326,16 +331,18 @@ async function readDiskEntry(key, gen) {
       buffer,
       mime,
       bytes: buffer.length,
-      expiresAt: now + Math.min(diskTtlMs, Math.max(60 * 1000, info.expiresAt - now)),
+      expiresAt: now + Math.min(memTtlMs, Math.max(60 * 1000, info.expiresAt - now)),
     }
-    // 异步原子刷新访问时间，避免与 pruneDiskCache 并发读写时损坏 JSON。
-    if (gen === cacheGeneration) {
+    // 节流刷新 touchedAt，避免每次缓存命中都触发写盘；若中途 clear 则清掉防复活。
+    if (gen === cacheGeneration && now - Number(info.touchedAt || 0) >= DISK_TOUCH_THROTTLE_MS) {
       writeAtomic(meta, JSON.stringify({
         mime,
         bytes: buffer.length,
         expiresAt: info.expiresAt,
         touchedAt: now,
-      })).catch(() => {})
+      })).then(() => {
+        if (gen !== cacheGeneration) return fs.promises.unlink(meta).catch(() => {})
+      }).catch(() => {})
     }
     return entry
   } catch {
@@ -399,18 +406,35 @@ async function pruneDiskCache() {
   }
 }
 
+function bumpKeyVersion(key) {
+  const next = (keyVersions.get(key) || 0) + 1
+  keyVersions.delete(key)
+  keyVersions.set(key, next)
+  while (keyVersions.size > 1000) {
+    const oldest = keyVersions.keys().next().value
+    if (oldest === undefined) break
+    keyVersions.delete(oldest)
+  }
+  return next
+}
+
+function isCurrentKey(key, startGen, startVer) {
+  return startGen === cacheGeneration && (keyVersions.get(key) || 0) === startVer
+}
+
 function schedulePrune() {
   if (pruneScheduled || !diskDir || maxDiskBytes <= 0) return
   pruneScheduled = true
-  setTimeout(() => {
+  const timer = setTimeout(() => {
     pruneScheduled = false
     pruneDiskCache()
   }, 500)
+  if (typeof timer.unref === 'function') timer.unref()
 }
 
-async function writeDiskEntry(key, entry, gen) {
+async function writeDiskEntry(key, entry, gen, startVer) {
   if (!diskDir || maxDiskBytes <= 0 || !entry || !entry.buffer || entry.buffer.length > maxDiskBytes) return
-  if (gen !== cacheGeneration) return
+  if (!isCurrentKey(key, gen, startVer)) return
   const { bin, meta } = diskPaths(key)
   const now = Date.now()
   const payload = JSON.stringify({
@@ -421,13 +445,17 @@ async function writeDiskEntry(key, entry, gen) {
   })
   try {
     await fs.promises.mkdir(diskDir, { recursive: true })
-    if (gen !== cacheGeneration) return
+    if (!isCurrentKey(key, gen, startVer)) return
     await writeAtomic(bin, entry.buffer)
-    if (gen !== cacheGeneration) {
+    if (!isCurrentKey(key, gen, startVer)) {
       await fs.promises.unlink(bin).catch(() => {})
       return
     }
     await writeAtomic(meta, payload)
+    if (!isCurrentKey(key, gen, startVer)) {
+      await unlinkPair(bin, meta)
+      return
+    }
     schedulePrune()
   } catch {
     // 写盘失败不影响本次内存渲染
@@ -437,6 +465,8 @@ async function writeDiskEntry(key, entry, gen) {
 function clearCache() {
   cacheGeneration += 1
   cache.clear()
+  failedCache.clear()
+  keyVersions.clear()
   cacheBytes = 0
   if (!diskDir) return
   try {
@@ -453,6 +483,60 @@ function clearCache() {
   }
 }
 
+function getMemoryHit(key, now = Date.now()) {
+  const hit = cache.get(key)
+  if (!hit) return null
+  if (hit.expiresAt <= now) {
+    cache.delete(key)
+    cacheBytes = Math.max(0, cacheBytes - (hit.bytes || 0))
+    return null
+  }
+  // 命中时刷新 LRU 位置，保留高频头像与热门图片。
+  cache.delete(key)
+  cache.set(key, hit)
+  return hit
+}
+
+function isNegativelyCacheable(error) {
+  if (!error || error.code === 'E_ABORT') return false
+  return (
+    error.httpStatus === 404 ||
+    error.httpStatus === 410 ||
+    error.code === 'E_IMAGE_TYPE' ||
+    error.code === 'E_IMAGE_SIZE'
+  )
+}
+
+function rememberFailure(key, error) {
+  if (!isNegativelyCacheable(error)) return
+  failedCache.delete(key)
+  failedCache.set(key, {
+    code: error.code || 'E_IMAGE_HTTP',
+    message: error.message || '图片加载失败',
+    httpStatus: error.httpStatus,
+    expiresAt: Date.now() + FAILED_TTL_MS,
+  })
+  while (failedCache.size > FAILED_MAX) {
+    const oldest = failedCache.keys().next().value
+    if (oldest === undefined) break
+    failedCache.delete(oldest)
+  }
+}
+
+function checkFailure(key, now = Date.now()) {
+  const rec = failedCache.get(key)
+  if (!rec) return
+  if (rec.expiresAt <= now) {
+    failedCache.delete(key)
+    return
+  }
+  throw new HttpError(rec.message, {
+    code: rec.code,
+    httpStatus: rec.httpStatus,
+    retryable: false,
+  })
+}
+
 function formatResult(entry, binary) {
   if (binary) {
     const buf = entry.buffer
@@ -466,61 +550,92 @@ function formatResult(entry, binary) {
   }
 }
 
-async function getImage(rawUrl, { thumb = false, binary = false } = {}) {
+async function fetchAndStore(target, originUrl, thumb, startGen, startVer) {
+  await acquire()
+  try {
+    let result
+    let fellBackToOrigin = false
+    try {
+      result = await fetchOnce(target, 3)
+    } catch (error) {
+      if (thumb && target !== originUrl && (!error || error.code !== 'E_ABORT')) {
+        result = await fetchOnce(originUrl, 3)
+        fellBackToOrigin = true
+      } else {
+        throw error
+      }
+    }
+
+    const mime = normalizeMime(result.mime)
+    const ttlMs = (thumb && !fellBackToOrigin) ? 60 * 60 * 1000 : 30 * 60 * 1000
+    const entry = {
+      buffer: result.buffer,
+      mime,
+      bytes: result.buffer.length,
+      expiresAt: Date.now() + ttlMs,
+    }
+    // 缩略图回退到原图时统一落在 originUrl 键（getImage 请求缩略图时会自动复用 originUrl），避免双份重复计数 cacheBytes。
+    const storeKey = fellBackToOrigin ? originUrl : target
+    const storeVer = fellBackToOrigin && target !== originUrl ? (keyVersions.get(originUrl) || 0) : startVer
+    if (isCurrentKey(target, startGen, startVer) && isCurrentKey(storeKey, startGen, storeVer)) {
+      setMemoryEntry(storeKey, entry)
+      writeDiskEntry(storeKey, entry, startGen, storeVer)
+    }
+    return entry
+  } finally {
+    release()
+  }
+}
+
+async function getImage(rawUrl, { thumb = false, binary = false, force = false } = {}) {
   const url = validateImageUrl(rawUrl)
   const originUrl = url.toString()
   const target = thumb ? (toThumbUrl(originUrl) || originUrl) : originUrl
   const key = target
 
-  const hit = cache.get(key)
-  if (hit && hit.expiresAt > Date.now()) {
-    // 命中时刷新 LRU 位置，保留高频头像与热门图片。
-    cache.delete(key)
-    cache.set(key, hit)
+  if (force) {
+    failedCache.delete(key)
+    const startGen = cacheGeneration
+    const startVer = bumpKeyVersion(key)
+    if (key !== originUrl) bumpKeyVersion(originUrl)
+    inflight.delete(key)
+    const entry = await fetchAndStore(key, originUrl, thumb, startGen, startVer)
+    return formatResult(entry, binary)
+  }
+
+  const now = Date.now()
+  const hit = getMemoryHit(key, now) || (thumb && key !== originUrl ? getMemoryHit(originUrl, now) : null)
+  if (hit) {
     return formatResult(hit, binary)
   }
-  if (hit) {
-    cache.delete(key)
-    cacheBytes = Math.max(0, cacheBytes - (hit.bytes || 0))
-  }
+
+  checkFailure(key, now)
 
   let task = inflight.get(key)
   if (!task) {
     const startGen = cacheGeneration
+    const startVer = keyVersions.get(key) || 0
+    const originStartVer = keyVersions.get(originUrl) || 0
+    const memTtlMs = thumb ? 60 * 60 * 1000 : 30 * 60 * 1000
     task = (async () => {
-      const diskHit = await readDiskEntry(key, startGen)
+      const diskHit = await readDiskEntry(key, startGen, memTtlMs)
       if (diskHit) {
-        if (startGen === cacheGeneration) setMemoryEntry(key, diskHit)
+        if (isCurrentKey(key, startGen, startVer)) setMemoryEntry(key, diskHit)
         return diskHit
       }
+      if (thumb && key !== originUrl) {
+        const originDiskHit = await readDiskEntry(originUrl, startGen, 30 * 60 * 1000)
+        if (originDiskHit) {
+          if (isCurrentKey(originUrl, startGen, originStartVer)) setMemoryEntry(originUrl, originDiskHit)
+          return originDiskHit
+        }
+      }
 
-      await acquire()
       try {
-        let result
-        try {
-          result = await fetchOnce(target, 3)
-        } catch (error) {
-          if (thumb && target !== originUrl && (!error || error.code !== 'E_ABORT')) {
-            result = await fetchOnce(originUrl, 3)
-          } else {
-            throw error
-          }
-        }
-
-        const mime = normalizeMime(result.mime)
-        const entry = {
-          buffer: result.buffer,
-          mime,
-          bytes: result.buffer.length,
-          expiresAt: Date.now() + (thumb ? 10 * 60 * 1000 : 5 * 60 * 1000),
-        }
-        if (startGen === cacheGeneration) {
-          setMemoryEntry(key, entry)
-          writeDiskEntry(key, entry, startGen)
-        }
-        return entry
-      } finally {
-        release()
+        return await fetchAndStore(key, originUrl, thumb, startGen, startVer)
+      } catch (error) {
+        if (isCurrentKey(key, startGen, startVer)) rememberFailure(key, error)
+        throw error
       }
     })().finally(() => {
       if (inflight.get(key) === task) inflight.delete(key)

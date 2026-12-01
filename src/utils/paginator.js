@@ -31,11 +31,15 @@ export function createPaginator({
 
   let pending = false
   let resetQueued = false
+  let queuedForce = false
   let generation = 0
 
-  async function load(reset = false) {
+  async function load(reset = false, { force = false } = {}) {
     if (pending) {
-      if (reset) resetQueued = true
+      if (reset) {
+        resetQueued = true
+        queuedForce = queuedForce || Boolean(force)
+      }
       return
     }
     if (!reset && (state.end || state.capped)) return
@@ -60,6 +64,7 @@ export function createPaginator({
         lastItem: state.lastItem,
         firstItem: state.firstItem,
         firstLaunch: state.firstLaunch,
+        force: Boolean(reset && force),
       })
       if (currentGen !== generation) return
       if (res && res.message) throw businessError(res)
@@ -121,8 +126,10 @@ export function createPaginator({
         state.loading = false
         // 加载中用户点击刷新时，不丢弃这次刷新意图。
         if (resetQueued) {
+          const nextForce = queuedForce
           resetQueued = false
-          load(true)
+          queuedForce = false
+          load(true, { force: nextForce })
         }
       }
     }
@@ -145,6 +152,7 @@ export function createPaginator({
     generation += 1
     pending = false
     resetQueued = false
+    queuedForce = false
     state.loading = false
     state.error = null
     state.items = snap.items.map(rawItem)
@@ -163,7 +171,7 @@ export function createPaginator({
 
   return {
     state,
-    refresh: () => load(true),
+    refresh: (opts) => load(true, opts),
     loadMore: () => load(false),
     snapshot,
     restore,

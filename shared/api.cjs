@@ -1,9 +1,11 @@
 'use strict'
 
 const crypto = require('node:crypto')
+const path = require('node:path')
 const { requestJson } = require('./http.cjs')
 const { applyDeviceIdentity } = require('./signer.cjs')
 const szlmMod = require('./szlm.cjs')
+const { createResponseCache } = require('./response-cache.cjs')
 const {
   APP_ID,
   CHANNEL,
@@ -19,6 +21,13 @@ const SZLM_SUCCESS_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
 const SZLM_COOLDOWN_MS = 5 * 60 * 1000
 const SZLM_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
 const SZLM_MAX_ATTEMPTS = 3
+
+const TTL_TABS_MS = 6 * 60 * 60 * 1000
+const TTL_STATIC_DETAIL_MS = 30 * 60 * 1000
+const TTL_DETAIL_MS = 15 * 60 * 1000
+const TTL_LIST_MS = 5 * 60 * 1000
+const TTL_FEED_MS = 3 * 60 * 1000
+const TTL_HOME_FIRST_MS = 2 * 60 * 1000
 
 function normalizeTabs(list) {
   const out = []
@@ -66,11 +75,41 @@ function isSafeInternalPageUrl(raw) {
   return true
 }
 
-function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn = requestJson } = {}) {
+function isCacheableResponse(data) {
+  return Boolean(
+    data &&
+    typeof data === 'object' &&
+    !data.message &&
+    !data.messageStatus &&
+    (data.status === undefined || Number(data.status) >= 0) &&
+    data.data !== undefined &&
+    data.data !== null,
+  )
+}
+
+function buildCacheKey({ host = 'api.coolapk.com', path: pathname, query } = {}) {
+  const params = []
+  if (query && typeof query === 'object') {
+    const keys = Object.keys(query).sort()
+    for (const key of keys) {
+      if (key === 'installTime') continue
+      const value = query[key]
+      if (value === undefined || value === null || value === '') continue
+      params.push(`${key}=${String(value)}`)
+    }
+  }
+  return `${host}${pathname || '/'}${params.length ? '?' + params.join('&') : ''}`
+}
+
+function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn = requestJson, cache } = {}) {
   let topicTabCache = null
   let productTabCache = null
   let sessid = ''
   let duidInflight = null
+  const responseCache = cache || createResponseCache({
+    cacheDir: store && store.tempRoot ? path.join(store.tempRoot, 'cache', 'api') : '',
+    clock,
+  })
   // 详情页已经返回 tabList；讨论翻页时复用它，避免每页重复拉详情。
   const topicDetailTabs = new Map()
   const productDetailTabs = new Map()
@@ -227,6 +266,7 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
       store.saveDevice(next)
       signer.clear()
       sessid = ''
+      clearCache()
       return meta()
     })().finally(() => {
       if (duidInflight === task) duidInflight = null
@@ -266,31 +306,53 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
   async function apiRequest(opts) {
     const {
       host = 'api.coolapk.com',
-      path,
+      path: reqPath,
       method = 'GET',
       query,
       form,
       redirect = 'follow',
       timeout,
+      cacheTtlMs = 0,
+      force = false,
+      cacheDisk = true,
+      shouldCache = isCacheableResponse,
       _retried = false,
     } = opts || {}
-    await ensureDuid()
-    const device = store.loadDevice()
-    const headers = await buildHeaders(device)
-    const res = await requestFn({ host, path, method, query, form, redirect, timeout, headers })
-    if (store.loadDevice().deviceCode === device.deviceCode) {
-      captureSetCookie(res.headers)
-    }
-    if (!_retried && res.data && res.data.messageStatus === 'err_request_captcha_v2') {
-      const rotated = await maybeRotateOnCaptcha(res.data, device.deviceCode)
-      if (rotated) {
-        return apiRequest({ ...opts, _retried: true })
+
+    async function execNetwork(retried = _retried) {
+      await ensureDuid()
+      const device = store.loadDevice()
+      const headers = await buildHeaders(device)
+      const res = await requestFn({ host, path: reqPath, method, query, form, redirect, timeout, headers })
+      if (store.loadDevice().deviceCode === device.deviceCode) {
+        captureSetCookie(res.headers)
       }
+      if (!retried && res.data && res.data.messageStatus === 'err_request_captcha_v2') {
+        const rotated = await maybeRotateOnCaptcha(res.data, device.deviceCode)
+        if (rotated) {
+          return execNetwork(true)
+        }
+      }
+      return res.data
     }
-    if (res.data && res.data.data !== undefined) {
-      registerPageLinks(res.data.data)
+
+    let data
+    if (method === 'GET' && cacheTtlMs > 0 && !_retried) {
+      const key = buildCacheKey({ host, path: reqPath, query })
+      data = await responseCache.getOrFetch(key, () => execNetwork(false), {
+        ttlMs: cacheTtlMs,
+        disk: cacheDisk,
+        force: Boolean(force),
+        shouldCache,
+      })
+    } else {
+      data = await execNetwork(_retried)
     }
-    return res.data
+
+    if (data && data.data !== undefined) {
+      registerPageLinks(data.data)
+    }
+    return data
   }
 
   function meta() {
@@ -302,7 +364,8 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     }
   }
 
-  function homeFeed({ tab = 'top', page = 1, firstItem = null, lastItem = null, firstLaunch = 1 } = {}) {
+  function homeFeed({ tab = 'top', page = 1, firstItem = null, lastItem = null, firstLaunch = 1, force = false } = {}) {
+    const cacheTtlMs = Number(page) <= 1 ? TTL_HOME_FIRST_MS : TTL_LIST_MS
     if (tab === 'top') {
       return apiRequest({
         host: 'api2.coolapk.com',
@@ -315,6 +378,8 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
           lastItem,
           ids: '',
         },
+        cacheTtlMs,
+        force,
       })
     }
 
@@ -328,39 +393,49 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url: preset.url, title: preset.title, subTitle: null, lastItem, page },
+      cacheTtlMs,
+      force,
     })
   }
 
-  async function loadTopicTabs() {
-    if (!topicTabCache || !topicTabCache.length) {
+  async function loadTopicTabs({ force = false } = {}) {
+    if (force || !topicTabCache || !topicTabCache.length) {
       const data = await apiRequest({
         path: '/v6/page/dataList',
         query: { url: '/page?url=V11_VERTICAL_TOPIC', title: '话题', page: 1 },
+        cacheTtlMs: TTL_TABS_MS,
+        force,
+        shouldCache: (res) => isCacheableResponse(res) && extractTopicTabs(res.data).length > 0,
       })
       topicTabCache = extractTopicTabs(data && data.data)
     }
     return topicTabCache
   }
 
-  async function topicTabs() {
-    const tabs = await loadTopicTabs()
+  async function topicTabs({ force = false } = {}) {
+    const tabs = await loadTopicTabs({ force })
     return tabs.map((tab, index) => ({ key: 'topic:' + index, title: tab.title }))
   }
 
-  async function loadProductTabs() {
-    if (!productTabCache || !productTabCache.length) {
-      const data = await apiRequest({ path: '/v6/product/categoryList' })
+  async function loadProductTabs({ force = false } = {}) {
+    if (force || !productTabCache || !productTabCache.length) {
+      const data = await apiRequest({
+        path: '/v6/product/categoryList',
+        cacheTtlMs: TTL_TABS_MS,
+        force,
+        shouldCache: (res) => isCacheableResponse(res) && extractProductTabs(res.data).length > 0,
+      })
       productTabCache = extractProductTabs(data && data.data)
     }
     return productTabCache
   }
 
-  async function productCategories() {
-    const tabs = await loadProductTabs()
+  async function productCategories({ force = false } = {}) {
+    const tabs = await loadProductTabs({ force })
     return tabs.map((tab, index) => ({ key: 'product:' + index, title: tab.title }))
   }
 
-  async function topicFeed({ preset, key, page = 1, lastItem = null } = {}) {
+  async function topicFeed({ preset, key, page = 1, lastItem = null, force = false } = {}) {
     const source = preset === 'product' ? await loadProductTabs() : await loadTopicTabs()
     const index = Number(String(key || '').split(':')[1])
     const tab = Number.isInteger(index) ? source[index] : null
@@ -368,26 +443,32 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url: tab.url, title: tab.title, subTitle: null, lastItem, page },
+      cacheTtlMs: TTL_FEED_MS,
+      force,
     })
   }
 
-  function feedDetail({ id, rid = null } = {}) {
+  function feedDetail({ id, rid = null, force = false } = {}) {
     return apiRequest({
       host: 'api2.coolapk.com',
       path: '/v6/feed/detail',
       query: { id, rid },
+      cacheTtlMs: TTL_DETAIL_MS,
+      force,
     })
   }
 
-  function feedReplies({ id, listType = '', page = 1, firstItem = null, lastItem = null, discussMode = 1, feedType = 'feed', blockStatus = 0, fromFeedAuthor = 0 } = {}) {
+  function feedReplies({ id, listType = '', page = 1, firstItem = null, lastItem = null, discussMode = 1, feedType = 'feed', blockStatus = 0, fromFeedAuthor = 0, force = false } = {}) {
     return apiRequest({
       host: 'api2.coolapk.com',
       path: '/v6/feed/replyList',
       query: { id, listType, page, firstItem, lastItem, discussMode, feedType, blockStatus, fromFeedAuthor },
+      cacheTtlMs: TTL_LIST_MS,
+      force,
     })
   }
 
-  function reply2Reply({ id, page = 1, firstItem = null, lastItem = null } = {}) {
+  function reply2Reply({ id, page = 1, firstItem = null, lastItem = null, force = false } = {}) {
     return apiRequest({
       path: '/v6/feed/replyList',
       query: {
@@ -401,10 +482,12 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
         firstItem,
         lastItem,
       },
+      cacheTtlMs: TTL_LIST_MS,
+      force,
     })
   }
 
-  function search({ type = 'feed', feedType = '', sort = '', keyword, pageType = null, pageParam = null, page = 1, lastItem = null } = {}) {
+  function search({ type = 'feed', feedType = '', sort = '', keyword, pageType = null, pageParam = null, page = 1, lastItem = null, force = false } = {}) {
     return apiRequest({
       path: '/v6/search',
       query: {
@@ -418,31 +501,51 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
         lastItem,
         showAnonymous: -1,
       },
+      cacheTtlMs: TTL_LIST_MS,
+      force,
     })
   }
 
-  function userSpace({ uid } = {}) {
-    return apiRequest({ path: '/v6/user/space', query: { uid } })
+  function userSpace({ uid, force = false } = {}) {
+    return apiRequest({
+      path: '/v6/user/space',
+      query: { uid },
+      cacheTtlMs: TTL_DETAIL_MS,
+      force,
+    })
   }
 
-  function userFeeds({ uid, page = 1, lastItem = null } = {}) {
+  function userFeeds({ uid, page = 1, lastItem = null, force = false } = {}) {
     return apiRequest({
       path: '/v6/user/feedList',
       query: { showAnonymous: 0, isIncludeTop: 1, showDoing: 0, uid, page, lastItem },
+      cacheTtlMs: TTL_LIST_MS,
+      force,
     })
   }
 
-  function apkDetail({ id } = {}) {
-    return apiRequest({ path: '/v6/apk/detail', query: { id, installed: 1 } })
+  function apkDetail({ id, force = false } = {}) {
+    return apiRequest({
+      path: '/v6/apk/detail',
+      query: { id, installed: 1 },
+      cacheTtlMs: TTL_STATIC_DETAIL_MS,
+      force,
+    })
   }
 
-  async function topicDetail({ tag } = {}) {
-    const res = await apiRequest({ host: 'api2.coolapk.com', path: '/v6/topic/newTagDetail', query: { tag } })
+  async function topicDetail({ tag, force = false } = {}) {
+    const res = await apiRequest({
+      host: 'api2.coolapk.com',
+      path: '/v6/topic/newTagDetail',
+      query: { tag },
+      cacheTtlMs: TTL_DETAIL_MS,
+      force,
+    })
     rememberTabs(topicDetailTabs, tag, res && res.data && res.data.tabList)
     return res
   }
 
-  async function topicDiscussions({ tag, tabKey = 'topic:0', page = 1, lastItem = null } = {}) {
+  async function topicDiscussions({ tag, tabKey = 'topic:0', page = 1, lastItem = null, force = false } = {}) {
     let tabs = topicDetailTabs.get(tag)
     if (!tabs) {
       const detail = await topicDetail({ tag })
@@ -457,16 +560,23 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url: tab.url, title: tab.title, subTitle: null, lastItem, page },
+      cacheTtlMs: TTL_FEED_MS,
+      force,
     })
   }
 
-  async function productDetail({ id } = {}) {
-    const res = await apiRequest({ path: '/v6/product/detail', query: { id } })
+  async function productDetail({ id, force = false } = {}) {
+    const res = await apiRequest({
+      path: '/v6/product/detail',
+      query: { id },
+      cacheTtlMs: TTL_STATIC_DETAIL_MS,
+      force,
+    })
     rememberTabs(productDetailTabs, id, res && res.data && res.data.tabList)
     return res
   }
 
-  async function productDiscussions({ id, tabKey = 'product:1', page = 1, lastItem = null } = {}) {
+  async function productDiscussions({ id, tabKey = 'product:1', page = 1, lastItem = null, force = false } = {}) {
     let tabs = productDetailTabs.get(id)
     if (!tabs) {
       const detail = await productDetail({ id })
@@ -481,10 +591,12 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url: tab.url, title: tab.title, subTitle: null, lastItem, page },
+      cacheTtlMs: TTL_FEED_MS,
+      force,
     })
   }
 
-  function pageDataList({ preset, id = null, sort = '', page = 1, lastItem = null } = {}) {
+  function pageDataList({ preset, id = null, sort = '', page = 1, lastItem = null, force = false } = {}) {
     if (preset !== 'apkComments') {
       throw Object.assign(new Error('未知数据页: ' + preset), { code: 'E_ARG' })
     }
@@ -495,10 +607,12 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url, title, subTitle: null, lastItem, page },
+      cacheTtlMs: TTL_LIST_MS,
+      force,
     })
   }
 
-  function pageByKey({ key, page = 1, lastItem = null } = {}) {
+  function pageByKey({ key, page = 1, lastItem = null, force = false } = {}) {
     const entry = pageLinks.get(key)
     if (!entry) {
       throw Object.assign(new Error('页面入口已过期，请刷新后重试'), { code: 'E_PAGE_EXPIRED' })
@@ -506,6 +620,8 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     return apiRequest({
       path: '/v6/page/dataList',
       query: { url: entry.url, title: entry.title || '', subTitle: null, lastItem, page },
+      cacheTtlMs: TTL_FEED_MS,
+      force,
     })
   }
 
@@ -515,12 +631,14 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     topicDetailTabs.clear()
     productDetailTabs.clear()
     pageLinks.clear()
+    responseCache.clear()
   }
 
   function resetDevice() {
     const device = store.resetDevice()
     signer.clear()
     sessid = ''
+    clearCache()
     return device
   }
 
@@ -530,6 +648,7 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     store.saveDevice(next)
     signer.clear()
     sessid = ''
+    clearCache()
     return meta()
   }
 

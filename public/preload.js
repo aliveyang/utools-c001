@@ -116,6 +116,10 @@ function optInt(value, name, min = 0, max = 100000) {
   return int(value, name, min, max)
 }
 
+function optBool(value) {
+  return Boolean(value)
+}
+
 function pickEnum(value, name, allowed, fallback) {
   if (value === undefined || value === null || value === '') return fallback
   if (!allowed.includes(value)) throw argError(name)
@@ -129,6 +133,7 @@ function validateHomeFeed(p = {}) {
     firstItem: optStr(p.firstItem, 'firstItem'),
     lastItem: optStr(p.lastItem, 'lastItem'),
     firstLaunch: int(p.firstLaunch === undefined ? 1 : p.firstLaunch, 'firstLaunch', 0, 1),
+    force: optBool(p.force),
   }
 }
 
@@ -138,11 +143,12 @@ function validateTopicFeed(p = {}) {
     key: str(p.key, 'key', 40),
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
 function validateFeedDetail(p = {}) {
-  return { id: safeIdStr(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40) }
+  return { id: safeIdStr(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40), force: optBool(p.force) }
 }
 
 function validateReplies(p = {}) {
@@ -156,6 +162,7 @@ function validateReplies(p = {}) {
     feedType: optTokenStr(p.feedType, 'feedType', 40) || 'feed',
     blockStatus: int(p.blockStatus === undefined ? 0 : p.blockStatus, 'blockStatus', 0, 9),
     fromFeedAuthor: int(p.fromFeedAuthor === undefined ? 0 : p.fromFeedAuthor, 'fromFeedAuthor', 0, 1),
+    force: optBool(p.force),
   }
 }
 
@@ -165,6 +172,7 @@ function validateReply2(p = {}) {
     page: int(p.page || 1, 'page'),
     firstItem: optStr(p.firstItem, 'firstItem'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
@@ -178,15 +186,16 @@ function validateSearch(p = {}) {
     pageParam: optTokenStr(p.pageParam, 'pageParam', 100),
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
 function validateUid(p = {}) {
-  return { uid: safeIdStr(p.uid, 'uid', 40) }
+  return { uid: safeIdStr(p.uid, 'uid', 40), force: optBool(p.force) }
 }
 
 function validateUserFeeds(p = {}) {
-  return { uid: safeIdStr(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem') }
+  return { uid: safeIdStr(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem'), force: optBool(p.force) }
 }
 
 function validatePageDataList(p = {}) {
@@ -196,6 +205,7 @@ function validatePageDataList(p = {}) {
     sort: pickEnum(p.sort, 'sort', ['', 'dateline_desc', 'popular'], ''),
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
@@ -206,6 +216,7 @@ function validatePageByKey(p = {}) {
     key,
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
@@ -215,6 +226,7 @@ function validateTopicDiscussion(p = {}) {
     tabKey: optStr(p.tabKey, 'tabKey', 40) || 'topic:0',
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
@@ -224,6 +236,7 @@ function validateProductDiscussion(p = {}) {
     tabKey: optStr(p.tabKey, 'tabKey', 40) || 'product:1',
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
+    force: optBool(p.force),
   }
 }
 
@@ -266,12 +279,12 @@ const bridge = {
   },
   home: {
     feed: (p) => bridgeCall(() => api.homeFeed(validateHomeFeed(p))),
-    topicTabs: () => bridgeCall(() => api.topicTabs()),
+    topicTabs: (p) => bridgeCall(() => api.topicTabs({ force: optBool(p && p.force) })),
     topicFeed: (p) => bridgeCall(() => api.topicFeed(validateTopicFeed(p))),
   },
   product: {
-    categories: () => bridgeCall(() => api.productCategories()),
-    detail: (p) => bridgeCall(() => api.productDetail({ id: safeIdStr(p && p.id, 'id', 40) })),
+    categories: (p) => bridgeCall(() => api.productCategories({ force: optBool(p && p.force) })),
+    detail: (p) => bridgeCall(() => api.productDetail({ id: safeIdStr(p && p.id, 'id', 40), force: optBool(p && p.force) })),
     discussions: (p) => bridgeCall(() => api.productDiscussions(validateProductDiscussion(p))),
   },
   feed: {
@@ -287,10 +300,10 @@ const bridge = {
     feeds: (p) => bridgeCall(() => api.userFeeds(validateUserFeeds(p))),
   },
   apk: {
-    detail: (p) => bridgeCall(() => api.apkDetail({ id: safeIdStr(p && p.id, 'id', 40) })),
+    detail: (p) => bridgeCall(() => api.apkDetail({ id: safeIdStr(p && p.id, 'id', 40), force: optBool(p && p.force) })),
   },
   topic: {
-    detail: (p) => bridgeCall(() => api.topicDetail({ tag: str(p && p.tag, 'tag', 100) })),
+    detail: (p) => bridgeCall(() => api.topicDetail({ tag: str(p && p.tag, 'tag', 100), force: optBool(p && p.force) })),
     discussions: (p) => bridgeCall(() => api.topicDiscussions(validateTopicDiscussion(p))),
   },
   page: {
@@ -304,7 +317,7 @@ const bridge = {
       if (!imagesMod || typeof imagesMod.getImage !== 'function') {
         throw Object.assign(new Error('图片模块未加载'), { code: 'E_CORE' })
       }
-      return imagesMod.getImage(url, { thumb: Boolean(p && p.thumb), binary: true })
+      return imagesMod.getImage(url, { thumb: Boolean(p && p.thumb), binary: true, force: optBool(p && p.force) })
     }),
     openExternal: (p) => bridgeCall(async () => {
       const url = safeHttpUrl(p && p.url)

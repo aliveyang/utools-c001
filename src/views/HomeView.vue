@@ -51,6 +51,7 @@ const fetcher = computed(() => {
       key: activeSecondary.value,
       page: params.page,
       lastItem: params.lastItem,
+      force: Boolean(params.force),
     })
   }
   return (params) => api.homeFeed({
@@ -59,6 +60,7 @@ const fetcher = computed(() => {
     firstItem: params.firstItem,
     lastItem: params.lastItem,
     firstLaunch: params.firstLaunch,
+    force: Boolean(params.force),
   })
 })
 
@@ -92,8 +94,8 @@ async function loadSecondary(force = false) {
   secondaryLoading.value = true
   try {
     const list = tab === 'topic'
-      ? await api.topicTabs()
-      : await api.productCategories()
+      ? await api.topicTabs({ force })
+      : await api.productCategories({ force })
     if (current !== secondaryRequest) return
     const normalized = Array.isArray(list) ? list : []
     channelCache[tab] = normalized

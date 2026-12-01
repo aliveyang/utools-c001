@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { appState, closeImage, showToast } from '../stores/app.js'
-import { loadImage, preloadImage, releaseImage, retainImage } from '../utils/image-cache.js'
+import { getCachedImage, loadImage, preloadImage, releaseImage, retainImage } from '../utils/image-cache.js'
 import { api } from '../api/client.js'
 
 const viewer = computed(() => appState.imageViewer)
@@ -23,6 +23,8 @@ let dragStartX = 0
 let dragStartY = 0
 let originX = 0
 let originY = 0
+let lastDirection = 1
+let preloadTimer = null
 
 function releaseHeld() {
   if (!heldBlob) return
@@ -84,44 +86,84 @@ function onPointerUp() {
   dragging.value = false
 }
 
+function clearPreloadTimer() {
+  if (!preloadTimer) return
+  clearTimeout(preloadTimer)
+  preloadTimer = null
+}
+
 function preloadNeighbors() {
+  clearPreloadTimer()
   if (!viewer.value || viewer.value.urls.length <= 1) return
   const { urls, index } = viewer.value
   const total = urls.length
-  const nextUrl = urls[(index + 1) % total]
-  const prevUrl = urls[(index - 1 + total) % total]
-  if (nextUrl) preloadImage(nextUrl, false)
-  if (prevUrl && prevUrl !== nextUrl) preloadImage(prevUrl, false)
+  const targetUrl = urls[(index + lastDirection + total) % total]
+  if (!targetUrl) return
+  preloadTimer = setTimeout(() => {
+    preloadTimer = null
+    if (!viewer.value || current.value !== urls[index]) return
+    preloadImage(targetUrl, false)
+  }, 250)
 }
 
-async function loadCurrent() {
+async function loadCurrent({ force = false } = {}) {
   const src = current.value
   const currentSeq = ++sequence
+  clearPreloadTimer()
   releaseHeld()
-  imageUrl.value = ''
   resetTransform()
   if (!src) {
+    imageUrl.value = ''
     status.value = 'idle'
     return
   }
-  status.value = 'loading'
-  const url = await loadImage(src, false)
+
+  if (!force) {
+    const cachedOrigin = getCachedImage(src, false)
+    if (cachedOrigin) {
+      retainImage(cachedOrigin)
+      heldBlob = cachedOrigin
+      imageUrl.value = cachedOrigin
+      status.value = 'loaded'
+      preloadNeighbors()
+      return
+    }
+    const cachedThumb = getCachedImage(src, true)
+    if (cachedThumb) {
+      retainImage(cachedThumb)
+      heldBlob = cachedThumb
+      imageUrl.value = cachedThumb
+      status.value = 'loaded'
+    } else {
+      imageUrl.value = ''
+      status.value = 'loading'
+    }
+  } else {
+    imageUrl.value = ''
+    status.value = 'loading'
+  }
+
+  const url = await loadImage(src, false, { force })
   if (currentSeq !== sequence) return
   if (url) {
-    retainImage(url)
-    heldBlob = url
+    if (heldBlob !== url) {
+      releaseHeld()
+      retainImage(url)
+      heldBlob = url
+    }
     imageUrl.value = url
     status.value = 'loaded'
     preloadNeighbors()
-  } else {
+  } else if (!heldBlob) {
     status.value = 'error'
   }
 }
 
-watch(current, loadCurrent, { immediate: true })
+watch(current, () => loadCurrent(), { immediate: true })
 
 function step(delta) {
   if (!viewer.value) return
+  lastDirection = delta >= 0 ? 1 : -1
   const total = viewer.value.urls.length
   viewer.value.index = (viewer.value.index + delta + total) % total
 }
@@ -167,6 +209,7 @@ function onKeydown(event) {
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => {
   sequence += 1
+  clearPreloadTimer()
   releaseHeld()
   window.removeEventListener('keydown', onKeydown)
 })
@@ -183,7 +226,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-else-if="status === 'error'" class="viewer-status">
       <span>图片加载失败</span>
-      <button class="btn" type="button" @click.stop="loadCurrent">重试</button>
+      <button class="btn" type="button" @click.stop="loadCurrent({ force: true })">重试</button>
     </div>
     <img
       v-else-if="imageUrl"

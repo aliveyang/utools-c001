@@ -27,6 +27,7 @@ const type = ref('feed')
 const sort = ref('')
 const keyword = ref('')
 const searchTick = ref(0)
+const forceSearch = ref(false)
 const storedHistory = storageGet('searchHistory.v1', [])
 const history = ref(Array.isArray(storedHistory) ? storedHistory : [])
 
@@ -43,6 +44,7 @@ const fetcher = computed(() => {
     pageParam: null,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   })
 })
 
@@ -85,8 +87,13 @@ function submit() {
     openTarget(target, router)
     return
   }
-  searchTick.value += 1
-  router.push({ path: '/search', query: { q } })
+  if (q === query.value) {
+    forceSearch.value = true
+    searchTick.value += 1
+  } else {
+    forceSearch.value = false
+    router.push({ path: '/search', query: { q } })
+  }
   remember(q)
 }
 
@@ -96,6 +103,7 @@ function useHistory(value) {
 }
 
 function switchType(key) {
+  forceSearch.value = false
   type.value = key
   sort.value = ''
 }
@@ -103,6 +111,7 @@ function switchType(key) {
 watch(
   () => route.query.q,
   (value) => {
+    forceSearch.value = false
     keyword.value = String(value || '')
     if (value) remember(value)
   },
@@ -123,7 +132,7 @@ watch(
         @keydown.enter.prevent="submit"
       />
       <button class="btn primary" type="button" @click="submit">搜索</button>
-      <select v-if="type === 'feed'" v-model="sort" class="input sort-select" aria-label="排序方式">
+      <select v-if="type === 'feed'" v-model="sort" class="input sort-select" aria-label="排序方式" @change="forceSearch = false">
         <option value="">综合排序</option>
         <option value="dateline_desc">最新发布</option>
         <option value="popular">最多热度</option>
@@ -170,7 +179,8 @@ watch(
         v-else
         :key="query + ':' + type + ':' + sort + ':' + searchTick"
         :fetcher="fetcher"
-        :cache-key="'search:' + query + ':' + type + ':' + sort + ':' + searchTick"
+        :cache-key="'search:' + query + ':' + type + ':' + sort"
+        :force-initial="forceSearch"
         empty-text="没有找到相关内容"
       />
     </div>

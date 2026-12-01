@@ -66,12 +66,12 @@ async function openOriginal() {
     </header>
 
     <div :key="'body:' + detail.type + ':' + detail.id + ':' + appState.detailRefreshTick" class="detail-body">
-      <FeedDetailView v-if="detail.type === 'feed'" :key="'feed:' + detail.id" :id="detail.id" :rid="detail.rid" />
-      <UserDetailView v-else-if="detail.type === 'user'" :key="'user:' + detail.id" :uid="detail.id" />
-      <AppDetailView v-else-if="detail.type === 'app'" :key="'app:' + detail.id" :id="detail.id" />
-      <TopicDetailView v-else-if="detail.type === 'topic'" :key="'topic:' + detail.id" :tag="detail.id" />
-      <ProductDetailView v-else-if="detail.type === 'product'" :key="'product:' + detail.id" :id="detail.id" />
-      <PageDetailView v-else-if="detail.type === 'page'" :key="'page:' + detail.id" :page-key="detail.id" :title="detail.title || ''" />
+      <FeedDetailView v-if="detail.type === 'feed'" :key="'feed:' + detail.id" :id="detail.id" :rid="detail.rid" :force-refresh="appState.detailForceRefresh" />
+      <UserDetailView v-else-if="detail.type === 'user'" :key="'user:' + detail.id" :uid="detail.id" :force-refresh="appState.detailForceRefresh" />
+      <AppDetailView v-else-if="detail.type === 'app'" :key="'app:' + detail.id" :id="detail.id" :force-refresh="appState.detailForceRefresh" />
+      <TopicDetailView v-else-if="detail.type === 'topic'" :key="'topic:' + detail.id" :tag="detail.id" :force-refresh="appState.detailForceRefresh" />
+      <ProductDetailView v-else-if="detail.type === 'product'" :key="'product:' + detail.id" :id="detail.id" :force-refresh="appState.detailForceRefresh" />
+      <PageDetailView v-else-if="detail.type === 'page'" :key="'page:' + detail.id" :page-key="detail.id" :title="detail.title || ''" :force-refresh="appState.detailForceRefresh" />
     </div>
   </aside>
 </template>

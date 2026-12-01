@@ -1,5 +1,5 @@
-const MAX_CACHE = 8
-const TTL_MS = 5 * 60 * 1000
+const MAX_CACHE = 32
+const TTL_MS = 15 * 60 * 1000
 const store = new Map()
 
 export function getFeedCache(key) {

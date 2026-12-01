@@ -22,6 +22,7 @@ import { relativeTime } from '../utils/time.js'
 const props = defineProps({
   id: { type: [String, Number], required: true },
   rid: { type: [String, Number], default: null },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const router = useRouter()
@@ -56,6 +57,7 @@ const replyPaginator = createPaginator({
     feedType: detail.value?.feedType || 'feed',
     blockStatus: 0,
     fromFeedAuthor: onlyAuthor.value ? 1 : 0,
+    force: Boolean(params.force),
   }),
 })
 
@@ -150,19 +152,19 @@ function clearNestedState() {
   nestedLoadingIds.clear()
 }
 
-function resetAndRefreshReplies() {
+function resetAndRefreshReplies(force = false) {
   clearNestedState()
-  refreshReplies()
+  refreshReplies({ force: Boolean(force) })
 }
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
   detail.value = null
   clearNestedState()
   try {
-    const res = await api.feedDetail({ id: props.id, rid: props.rid || null })
+    const res = await api.feedDetail({ id: props.id, rid: props.rid || null, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw businessError(res)
     if (!res || !res.data) throw new Error('动态不存在或已被删除')
@@ -170,7 +172,7 @@ async function load() {
     const title = res.data.message_title || res.data.username || res.data.userInfo?.username || ''
     if (title) setDetailTitle(title)
     addHistory(detail.value)
-    resetAndRefreshReplies()
+    resetAndRefreshReplies(force)
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载动态失败'
@@ -249,7 +251,7 @@ async function refreshDeviceAndReplies() {
   try {
     await api.acquireDuid()
     showToast('已更新设备标识，正在重新加载评论')
-    refreshReplies()
+    refreshReplies({ force: true })
   } catch (err) {
     showToast(err.message || '更新设备标识失败', 'error')
   } finally {
@@ -368,8 +370,8 @@ async function loadMoreNested(reply) {
   }
 }
 
-watch(() => props.id, load)
-onMounted(load)
+watch(() => props.id, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -380,7 +382,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="feed-detail">
     <LoadingState v-if="loading" text="加载动态…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="detail">
       <header class="author">
@@ -498,7 +500,7 @@ onBeforeUnmount(() => {
             >
               只看楼主
             </button>
-            <select v-model="commentSort" class="input sort-select" aria-label="评论排序" @change="resetAndRefreshReplies">
+            <select v-model="commentSort" class="input sort-select" aria-label="评论排序" @change="resetAndRefreshReplies(false)">
               <option value="lastupdate_desc">最新</option>
               <option value="popular">热门</option>
             </select>
@@ -525,7 +527,7 @@ onBeforeUnmount(() => {
         <ErrorState
           v-else-if="replyState.error && !shownReplies.length"
           :message="replyState.error.message"
-          @retry="refreshReplies"
+          @retry="refreshReplies({ force: true })"
         />
 
         <ReplyItem

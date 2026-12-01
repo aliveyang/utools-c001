@@ -9,12 +9,14 @@ import { setDetailTitle } from '../stores/app.js'
 
 const props = defineProps({
   id: { type: String, required: true },
+  forceRefresh: { type: Boolean, default: false },
 })
 
 const detail = ref(null)
 const loading = ref(false)
 const error = ref('')
 const activeKey = ref('product:1')
+const initialFeedForce = ref(props.forceRefresh)
 let loadSeq = 0
 let unmounted = false
 
@@ -27,15 +29,17 @@ const fetcher = computed(() => {
     tabKey: activeKey.value,
     page: params.page,
     lastItem: params.lastItem,
+    force: Boolean(params.force),
   })
 })
 
-async function load() {
+async function load(force = props.forceRefresh) {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
+  initialFeedForce.value = Boolean(force)
   try {
-    const res = await api.productDetail({ id: props.id })
+    const res = await api.productDetail({ id: props.id, force: Boolean(force) })
     if (unmounted || current !== loadSeq) return
     if (res && res.message) throw new Error(res.message)
     if (!res || !res.data) throw new Error('数码吧不存在')
@@ -61,8 +65,8 @@ async function load() {
   }
 }
 
-watch(() => props.id, load)
-onMounted(load)
+watch(() => props.id, () => load(props.forceRefresh))
+onMounted(() => load(props.forceRefresh))
 onBeforeUnmount(() => {
   unmounted = true
   loadSeq += 1
@@ -72,7 +76,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="product-detail">
     <LoadingState v-if="loading" text="加载数码吧…" />
-    <ErrorState v-else-if="error" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" :message="error" @retry="load(true)" />
 
     <template v-else-if="detail">
       <header class="product-head">
@@ -95,7 +99,7 @@ onBeforeUnmount(() => {
           type="button"
           class="product-tab"
           :class="{ active: activeKey === 'product:' + index }"
-          @click="activeKey = 'product:' + index"
+          @click="initialFeedForce = false; activeKey = 'product:' + index"
         >
           {{ tab.title }}
         </button>
@@ -105,6 +109,8 @@ onBeforeUnmount(() => {
         v-if="fetcher"
         :key="props.id + ':' + activeKey"
         :fetcher="fetcher"
+        :cache-key="'product-disc:' + props.id + ':' + activeKey"
+        :force-initial="initialFeedForce"
         :listen-global-refresh="false"
         empty-text="该分类暂无内容"
       />

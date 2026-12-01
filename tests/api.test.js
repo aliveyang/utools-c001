@@ -172,4 +172,133 @@ describe('api auto szlm duid and captcha rotation', () => {
     await api.feedDetail({ id: '100' })
     expect(capturedHeaders[1].Cookie).toBe('SESSID=abc123')
   })
+
+  it('caches read endpoints, deduplicates concurrent calls, respects force and registers page links on cache hit', async () => {
+    let now = 1_704_067_200_000
+    let seq = 0
+    const store = makeMemoryStore({
+      ...signerMod.createDevice(() => 0.5, now),
+      identityMode: 'custom-szlm',
+      szlmId: 'DUcustom00000000000000000000000001',
+    })
+    const mockSigner = { getToken: async () => 'v3mocktoken', clear: () => {} }
+    const api = apiMod.createApi({
+      store,
+      signer: mockSigner,
+      clock: () => now,
+      requestFn: async ({ path, query }) => {
+        seq += 1
+        if (path === '/v6/feed/detail') {
+          return {
+            headers: {},
+            data: {
+              data: {
+                id: query.id,
+                seq,
+                relationRows: [{ title: '专题', url: '/page?url=V8_CACHE_TEST' }],
+              },
+            },
+          }
+        }
+        return { headers: {}, data: { data: [{ seq, path }] } }
+      },
+    })
+
+    // 并发同参调用合并为 1 次底层请求
+    const [d1, d2] = await Promise.all([api.feedDetail({ id: '777' }), api.feedDetail({ id: '777' })])
+    expect(seq).toBe(1)
+    expect(d1.data.seq).toBe(1)
+    expect(d2.data.seq).toBe(1)
+    const pageKey = d1.data.relationRows[0]._pageKey
+    expect(pageKey).toMatch(/^p:[a-f0-9]{12}$/)
+
+    // 命中缓存不发新请求，且可通过注册好的 pageKey 打开专题页
+    const d3 = await api.feedDetail({ id: '777' })
+    expect(seq).toBe(1)
+    expect(d3.data.seq).toBe(1)
+    const pageRes = await api.pageByKey({ key: pageKey })
+    expect(pageRes.data[0].seq).toBe(2)
+    expect(seq).toBe(2)
+
+    // force=true 强制绕过缓存并更新内容
+    const d4 = await api.feedDetail({ id: '777', force: true })
+    expect(seq).toBe(3)
+    expect(d4.data.seq).toBe(3)
+
+    // 清理缓存后，pageLinks 一并清空；重置设备也会清缓存
+    api.resetDevice()
+    expect(() => api.pageByKey({ key: pageKey })).toThrow(/过期/)
+    const d5 = await api.feedDetail({ id: '777' })
+    expect(seq).toBe(4)
+    expect(d5.data.seq).toBe(4)
+  })
+
+  it('never caches business error or captcha responses', async () => {
+    let calls = 0
+    const store = makeMemoryStore({
+      ...signerMod.createDevice(() => 0.5, 1_704_067_200_000),
+      identityMode: 'custom-szlm',
+      szlmId: 'DUcustom00000000000000000000000001',
+    })
+    const mockSigner = { getToken: async () => 'v3mocktoken', clear: () => {} }
+    const api = apiMod.createApi({
+      store,
+      signer: mockSigner,
+      requestFn: async () => {
+        calls += 1
+        if (calls === 1) {
+          return { headers: {}, data: { messageStatus: 'err_request_captcha_v2', message: '需要验证码' } }
+        }
+        return { headers: {}, data: { data: [{ id: 'r1' }] } }
+      },
+    })
+
+    const r1 = await api.feedReplies({ id: '555' })
+    expect(r1.messageStatus).toBe('err_request_captcha_v2')
+    const r2 = await api.feedReplies({ id: '555' })
+    expect(r2.data).toEqual([{ id: 'r1' }])
+    expect(calls).toBe(2)
+  })
+
+  it('skips caching null data / empty tab lists and avoids duplicate topicDetail fetch on force discussions', async () => {
+    const store = makeMemoryStore({
+      ...signerMod.createDevice(() => 0.5, 1_704_067_200_000),
+      identityMode: 'custom-szlm',
+      szlmId: 'DUcustom00000000000000000000000001',
+    })
+    const mockSigner = { getToken: async () => 'v3mocktoken', clear: () => {} }
+    let detailCalls = 0
+    let tabCalls = 0
+    const api = apiMod.createApi({
+      store,
+      signer: mockSigner,
+      requestFn: async ({ path }) => {
+        if (path === '/v6/topic/newTagDetail') {
+          detailCalls += 1
+          return {
+            headers: {},
+            data: { data: { tabList: [{ title: '讨论', url: '/page?url=TOPIC_DISC' }] } },
+          }
+        }
+        if (path === '/v6/product/categoryList') {
+          tabCalls += 1
+          return {
+            headers: {},
+            data: { data: tabCalls === 1 ? [] : [{ title: '手机', url: '/page?url=PHONE' }] },
+          }
+        }
+        return { headers: {}, data: { data: [{ id: 'x' }] } }
+      },
+    })
+
+    // 空分类结果不入缓存，第二次可拉到真实分类
+    expect(await api.productCategories()).toEqual([])
+    expect(await api.productCategories()).toEqual([{ key: 'product:0', title: '手机' }])
+    expect(tabCalls).toBe(2)
+
+    // 先强刷话题详情，紧接着强刷话题讨论不应再次请求话题详情
+    await api.topicDetail({ tag: '数码', force: true })
+    await api.topicDiscussions({ tag: '数码', tabKey: 'topic:0', force: true })
+    expect(detailCalls).toBe(1)
+  })
 })

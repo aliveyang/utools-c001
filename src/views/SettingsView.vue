@@ -64,6 +64,7 @@ async function resetDevice() {
   try {
     meta.value = await api.resetDevice()
     identityValue.value = ''
+    clearFeedCache()
     showToast('设备参数已重置')
   } catch (error) {
     showToast(error.message || '重置失败', 'error')
@@ -159,7 +160,7 @@ onMounted(loadMeta)
           <div class="row">
             <div>
               <strong>清理临时缓存</strong>
-              <p class="muted">清理插件内存中的图片、列表与频道缓存，不影响收藏与历史。</p>
+              <p class="muted">清理本地接口、图片、列表与频道临时缓存，不影响收藏与历史。</p>
             </div>
             <button class="btn" type="button" @click="clearCache">清理</button>
           </div>

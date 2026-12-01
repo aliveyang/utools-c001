@@ -35,25 +35,25 @@ const handlers = {
   },
   'app.setDeviceIdentity': (p) => api.setDeviceIdentity(p),
   'home.feed': (p) => api.homeFeed(p),
-  'home.topicTabs': () => api.topicTabs(),
+  'home.topicTabs': (p) => api.topicTabs({ force: Boolean(p && p.force) }),
   'home.topicFeed': (p) => api.topicFeed(p),
-  'product.categories': () => api.productCategories(),
-  'product.detail': (p) => api.productDetail({ id: p.id }),
+  'product.categories': (p) => api.productCategories({ force: Boolean(p && p.force) }),
+  'product.detail': (p) => api.productDetail({ id: p.id, force: Boolean(p && p.force) }),
   'product.discussions': (p) => api.productDiscussions(p),
-  'feed.detail': (p) => api.feedDetail({ id: p.id, rid: p.rid }),
+  'feed.detail': (p) => api.feedDetail({ id: p.id, rid: p.rid, force: Boolean(p && p.force) }),
   'feed.replies': (p) => api.feedReplies(p),
   'feed.reply2reply': (p) => api.reply2Reply(p),
   'search.query': (p) => api.search(p),
   'user.space': (p) => api.userSpace(p),
   'user.feeds': (p) => api.userFeeds(p),
-  'apk.detail': (p) => api.apkDetail({ id: p.id }),
-  'topic.detail': (p) => api.topicDetail({ tag: p.tag }),
+  'apk.detail': (p) => api.apkDetail({ id: p.id, force: Boolean(p && p.force) }),
+  'topic.detail': (p) => api.topicDetail({ tag: p.tag, force: Boolean(p && p.force) }),
   'topic.discussions': (p) => api.topicDiscussions(p),
   'page.dataList': (p) => api.pageDataList(p),
   'page.byKey': (p) => api.pageByKey(p),
   // JSON 无法承载 Uint8Array；联调只回传 dataUrl，与 preload 的 dataUrl/bytes 二选一契约一致。
   'misc.image': async (p) => {
-    const result = await images.getImage(p.url, { thumb: Boolean(p.thumb) })
+    const result = await images.getImage(p.url, { thumb: Boolean(p.thumb), force: Boolean(p.force) })
     return { dataUrl: result.dataUrl, mime: result.mime }
   },
   'settings.clearCache': () => {
