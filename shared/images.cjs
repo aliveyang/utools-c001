@@ -1,12 +1,28 @@
 'use strict'
 
+const crypto = require('node:crypto')
+const fs = require('node:fs')
 const https = require('node:https')
+const path = require('node:path')
 const { HttpError } = require('./http.cjs')
+const { getTempRoot } = require('./local-store.cjs')
 
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_CACHE_BYTES = 32 * 1024 * 1024
+const DEFAULT_MAX_DISK_BYTES = 100 * 1024 * 1024
+const DEFAULT_DISK_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_CONCURRENCY = 6
 const CACHE_MAX = 120
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+])
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36'
 const REFERER = 'https://www.coolapk.com/'
@@ -18,6 +34,25 @@ let cacheBytes = 0
 let active = 0
 const waiters = []
 const activeRequests = new Set()
+
+let diskDir = path.join(getTempRoot(), 'cache', 'images')
+let maxDiskBytes = DEFAULT_MAX_DISK_BYTES
+let diskTtlMs = DEFAULT_DISK_TTL_MS
+let pruneScheduled = false
+let pruneRunning = false
+let cacheGeneration = 0
+
+function configure(options = {}) {
+  if (typeof options.cacheDir === 'string' && options.cacheDir.trim()) {
+    diskDir = options.cacheDir.trim()
+  }
+  if (Number.isFinite(options.maxDiskBytes) && options.maxDiskBytes >= 0) {
+    maxDiskBytes = Number(options.maxDiskBytes)
+  }
+  if (Number.isFinite(options.diskTtlMs) && options.diskTtlMs > 0) {
+    diskTtlMs = Number(options.diskTtlMs)
+  }
+}
 
 function acquire() {
   if (active < MAX_CONCURRENCY) {
@@ -68,8 +103,8 @@ function validateImageUrl(raw) {
   } catch {
     throw new HttpError('图片地址无效', { code: 'E_IMAGE_URL' })
   }
-  if (url.protocol !== 'https:') {
-    throw new HttpError('图片仅支持 https', { code: 'E_IMAGE_URL' })
+  if (url.protocol !== 'https:' || url.port) {
+    throw new HttpError('图片仅支持标准 https', { code: 'E_IMAGE_URL' })
   }
   if (!isAllowedImageHost(url.hostname)) {
     throw new HttpError('图片域名不在白名单: ' + url.hostname, { code: 'E_IMAGE_HOST' })
@@ -78,7 +113,7 @@ function validateImageUrl(raw) {
 }
 
 function normalizeMime(type) {
-  const value = String(type || '').toLowerCase().split(';')[0]
+  const value = String(type || '').toLowerCase().split(';')[0].trim()
   if (value === 'image/jpg' || value === 'image/pjpeg') return 'image/jpeg'
   return value || 'image/jpeg'
 }
@@ -86,9 +121,9 @@ function normalizeMime(type) {
 function toThumbUrl(raw) {
   try {
     const url = new URL(raw)
-    if (url.protocol !== 'https:') return null
+    if (url.protocol !== 'https:' || url.port) return null
     const host = url.hostname.toLowerCase()
-    if (!host.endsWith('coolapk.com')) return null
+    if (host !== 'coolapk.com' && !host.endsWith('.coolapk.com')) return null
     // 头像域名和动图/WebP 跳过 .s.jpg 试探，避免无效 404 往返。
     if (host === 'avatar.coolapk.com') return null
     if (/\.(gif|webp)$/i.test(url.pathname)) return null
@@ -150,8 +185,8 @@ function fetchOnce(rawUrl, redirectsLeft) {
           finish(reject, new HttpError('图片重定向无效', { code: 'E_IMAGE_REDIRECT' }))
           return
         }
-        if (next.protocol !== 'https:') {
-          finish(reject, new HttpError('图片重定向仅支持 https', { code: 'E_IMAGE_REDIRECT' }))
+        if (next.protocol !== 'https:' || next.port) {
+          finish(reject, new HttpError('图片重定向仅支持标准 https', { code: 'E_IMAGE_REDIRECT' }))
           return
         }
         if (!isAllowedImageHost(next.hostname)) {
@@ -172,10 +207,10 @@ function fetchOnce(rawUrl, redirectsLeft) {
         return
       }
 
-      const type = String(res.headers['content-type'] || '')
-      if (!type.toLowerCase().startsWith('image/')) {
+      const rawMime = String(res.headers['content-type'] || '').toLowerCase().split(';')[0].trim()
+      if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
         res.resume()
-        finish(reject, new HttpError('响应不是图片', { code: 'E_IMAGE_TYPE' }))
+        finish(reject, new HttpError('不支持的图片类型', { code: 'E_IMAGE_TYPE' }))
         return
       }
 
@@ -198,7 +233,7 @@ function fetchOnce(rawUrl, redirectsLeft) {
         chunks.push(chunk)
       })
       res.on('end', () => {
-        finish(resolve, { buffer: Buffer.concat(chunks), mime: type.split(';')[0] || 'image/jpeg' })
+        finish(resolve, { buffer: Buffer.concat(chunks), mime: rawMime })
       })
     })
 
@@ -221,9 +256,201 @@ function fetchOnce(rawUrl, redirectsLeft) {
   })
 }
 
+function setMemoryEntry(key, entry) {
+  const prev = cache.get(key)
+  if (prev) {
+    cache.delete(key)
+    cacheBytes = Math.max(0, cacheBytes - (prev.bytes || 0))
+  }
+  cache.set(key, entry)
+  cacheBytes += entry.bytes
+  while ((cache.size > CACHE_MAX || cacheBytes > MAX_CACHE_BYTES) && cache.size > 1) {
+    const first = cache.entries().next().value
+    if (!first) break
+    const [oldKey, oldValue] = first
+    cache.delete(oldKey)
+    cacheBytes = Math.max(0, cacheBytes - (oldValue.bytes || 0))
+  }
+}
+
+function diskHash(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex')
+}
+
+function diskPaths(key) {
+  const hash = diskHash(key)
+  return {
+    bin: path.join(diskDir, hash + '.bin'),
+    meta: path.join(diskDir, hash + '.json'),
+  }
+}
+
+async function unlinkPair(binPath, metaPath) {
+  await Promise.allSettled([
+    fs.promises.unlink(binPath),
+    fs.promises.unlink(metaPath),
+  ])
+}
+
+async function writeAtomic(filePath, content) {
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    await fs.promises.writeFile(tmp, content)
+    await fs.promises.rename(tmp, filePath)
+  } finally {
+    await fs.promises.unlink(tmp).catch(() => {})
+  }
+}
+
+async function readDiskEntry(key, gen) {
+  if (!diskDir || maxDiskBytes <= 0) return null
+  const { bin, meta } = diskPaths(key)
+  try {
+    const [metaText, buffer] = await Promise.all([
+      fs.promises.readFile(meta, 'utf8'),
+      fs.promises.readFile(bin),
+    ])
+    if (gen !== cacheGeneration) return null
+    const info = JSON.parse(metaText)
+    if (!info || !ALLOWED_IMAGE_MIMES.has(String(info.mime || '').toLowerCase())) {
+      await unlinkPair(bin, meta)
+      return null
+    }
+    const now = Date.now()
+    if (!info.expiresAt || info.expiresAt <= now || buffer.length === 0 || buffer.length > MAX_BYTES) {
+      await unlinkPair(bin, meta)
+      return null
+    }
+    const mime = normalizeMime(info.mime)
+    const entry = {
+      buffer,
+      mime,
+      bytes: buffer.length,
+      expiresAt: now + Math.min(diskTtlMs, Math.max(60 * 1000, info.expiresAt - now)),
+    }
+    // 异步原子刷新访问时间，避免与 pruneDiskCache 并发读写时损坏 JSON。
+    if (gen === cacheGeneration) {
+      writeAtomic(meta, JSON.stringify({
+        mime,
+        bytes: buffer.length,
+        expiresAt: info.expiresAt,
+        touchedAt: now,
+      })).catch(() => {})
+    }
+    return entry
+  } catch {
+    return null
+  }
+}
+
+async function pruneDiskCache() {
+  if (pruneRunning || !diskDir) return
+  pruneRunning = true
+  try {
+    const names = await fs.promises.readdir(diskDir)
+    const now = Date.now()
+    const entries = []
+    let totalBytes = 0
+    const metaSet = new Set(names.filter((name) => name.endsWith('.json')))
+    for (const name of names) {
+      if (name.endsWith('.bin')) {
+        const hash = name.slice(0, -4)
+        if (!metaSet.has(hash + '.json')) {
+          await fs.promises.unlink(path.join(diskDir, name)).catch(() => {})
+        }
+      }
+    }
+    for (const name of metaSet) {
+      const hash = name.slice(0, -5)
+      const metaPath = path.join(diskDir, name)
+      const binPath = path.join(diskDir, hash + '.bin')
+      try {
+        const raw = await fs.promises.readFile(metaPath, 'utf8')
+        const info = JSON.parse(raw)
+        const stat = await fs.promises.stat(binPath)
+        if (!info || !info.expiresAt || info.expiresAt <= now) {
+          await unlinkPair(binPath, metaPath)
+          continue
+        }
+        const size = stat.size || 0
+        totalBytes += size
+        entries.push({
+          binPath,
+          metaPath,
+          size,
+          touchedAt: Number(info.touchedAt || stat.mtimeMs || 0),
+        })
+      } catch {
+        await unlinkPair(binPath, metaPath)
+      }
+    }
+    const targetBytes = Math.floor(maxDiskBytes * 0.8)
+    if (totalBytes <= maxDiskBytes) return
+    entries.sort((a, b) => a.touchedAt - b.touchedAt)
+    for (const item of entries) {
+      if (totalBytes <= targetBytes) break
+      await unlinkPair(item.binPath, item.metaPath)
+      totalBytes = Math.max(0, totalBytes - item.size)
+    }
+  } catch {
+    // 缓存目录异常时静默降级
+  } finally {
+    pruneRunning = false
+  }
+}
+
+function schedulePrune() {
+  if (pruneScheduled || !diskDir || maxDiskBytes <= 0) return
+  pruneScheduled = true
+  setTimeout(() => {
+    pruneScheduled = false
+    pruneDiskCache()
+  }, 500)
+}
+
+async function writeDiskEntry(key, entry, gen) {
+  if (!diskDir || maxDiskBytes <= 0 || !entry || !entry.buffer || entry.buffer.length > maxDiskBytes) return
+  if (gen !== cacheGeneration) return
+  const { bin, meta } = diskPaths(key)
+  const now = Date.now()
+  const payload = JSON.stringify({
+    mime: entry.mime,
+    bytes: entry.bytes,
+    expiresAt: now + diskTtlMs,
+    touchedAt: now,
+  })
+  try {
+    await fs.promises.mkdir(diskDir, { recursive: true })
+    if (gen !== cacheGeneration) return
+    await writeAtomic(bin, entry.buffer)
+    if (gen !== cacheGeneration) {
+      await fs.promises.unlink(bin).catch(() => {})
+      return
+    }
+    await writeAtomic(meta, payload)
+    schedulePrune()
+  } catch {
+    // 写盘失败不影响本次内存渲染
+  }
+}
+
 function clearCache() {
+  cacheGeneration += 1
   cache.clear()
   cacheBytes = 0
+  if (!diskDir) return
+  try {
+    for (const name of fs.readdirSync(diskDir)) {
+      if (!name.endsWith('.bin') && !name.endsWith('.json') && !name.endsWith('.tmp')) continue
+      try {
+        fs.unlinkSync(path.join(diskDir, name))
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // 目录尚未创建时忽略
+  }
 }
 
 function formatResult(entry, binary) {
@@ -254,12 +481,19 @@ async function getImage(rawUrl, { thumb = false, binary = false } = {}) {
   }
   if (hit) {
     cache.delete(key)
-    cacheBytes -= hit.bytes || 0
+    cacheBytes = Math.max(0, cacheBytes - (hit.bytes || 0))
   }
 
   let task = inflight.get(key)
   if (!task) {
+    const startGen = cacheGeneration
     task = (async () => {
+      const diskHit = await readDiskEntry(key, startGen)
+      if (diskHit) {
+        if (startGen === cacheGeneration) setMemoryEntry(key, diskHit)
+        return diskHit
+      }
+
       await acquire()
       try {
         let result
@@ -280,14 +514,9 @@ async function getImage(rawUrl, { thumb = false, binary = false } = {}) {
           bytes: result.buffer.length,
           expiresAt: Date.now() + (thumb ? 10 * 60 * 1000 : 5 * 60 * 1000),
         }
-        cache.set(key, entry)
-        cacheBytes += entry.bytes
-        while ((cache.size > CACHE_MAX || cacheBytes > MAX_CACHE_BYTES) && cache.size > 1) {
-          const first = cache.entries().next().value
-          if (!first) break
-          const [oldKey, oldValue] = first
-          cache.delete(oldKey)
-          cacheBytes -= oldValue.bytes || 0
+        if (startGen === cacheGeneration) {
+          setMemoryEntry(key, entry)
+          writeDiskEntry(key, entry, startGen)
         }
         return entry
       } finally {
@@ -304,6 +533,7 @@ async function getImage(rawUrl, { thumb = false, binary = false } = {}) {
 }
 
 module.exports = {
+  configure,
   isAllowedImageHost,
   validateImageUrl,
   toThumbUrl,

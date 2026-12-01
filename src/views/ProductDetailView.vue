@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
         :listen-global-refresh="false"
         empty-text="该分类暂无内容"
       />
-      <p v-else class="note muted">该数码条目没有可用的讨论 Tab，请点击右上角「原文」查看。</p>
+      <p v-else class="note muted">该数码条目暂无可用的讨论分类。</p>
     </template>
   </div>
 </template>

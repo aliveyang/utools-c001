@@ -10,18 +10,13 @@ import Toast from './components/Toast.vue'
 import { appState, closeDetail, closeImage, openDetail, resolveConfirm, showToast } from './stores/app.js'
 import { applyPrefs, prefs } from './stores/prefs.js'
 import { detailKey, parseCoolapkTarget, parseDetailKey } from './utils/links.js'
+import { openTarget } from './utils/navigation.js'
 
 const route = useRoute()
 const router = useRouter()
 
 function navigateToTarget(target) {
-  const key = detailKey(target)
-  if (!key) return false
-  openDetail(target)
-  if (!route.path.startsWith('/home') && !route.path.startsWith('/search')) {
-    router.push({ path: '/home/' + (prefs.defaultTab || 'top'), query: { ...route.query, detail: key } })
-  }
-  return true
+  return openTarget(target, router, { ensureListRoute: true })
 }
 
 function extractTarget(payload) {

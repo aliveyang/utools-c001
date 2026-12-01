@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import FeedCard from '../components/FeedCard.vue'
 import ProxiedImage from '../components/ProxiedImage.vue'
 import LoadingState from '../components/LoadingState.vue'
@@ -7,12 +8,15 @@ import ErrorState from '../components/ErrorState.vue'
 import EmptyState from '../components/EmptyState.vue'
 import { api } from '../api/client.js'
 import { createPaginator } from '../utils/paginator.js'
-import { openDetail, setDetailTitle } from '../stores/app.js'
+import { setDetailTitle } from '../stores/app.js'
+import { openTarget } from '../utils/navigation.js'
 import { loadImage, releaseImage, retainImage } from '../utils/image-cache.js'
 
 const props = defineProps({
   uid: { type: String, required: true },
 })
+
+const router = useRouter()
 
 const space = ref(null)
 const loading = ref(false)
@@ -73,7 +77,7 @@ async function load() {
 }
 
 function open(target) {
-  openDetail(target)
+  openTarget(target, router)
 }
 
 watch(() => props.uid, load)
@@ -94,7 +98,7 @@ onBeforeUnmount(() => {
     <template v-else-if="space">
       <div
         class="cover"
-        :style="coverData ? { backgroundImage: 'url(' + coverData + ')' } : {}"
+        :style="coverData && coverData.startsWith('blob:') ? { backgroundImage: `url(&quot;${coverData}&quot;)` } : {}"
       ></div>
 
       <div class="profile">

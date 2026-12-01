@@ -11,11 +11,12 @@ import ErrorState from '../components/ErrorState.vue'
 import EmptyState from '../components/EmptyState.vue'
 import { api } from '../api/client.js'
 import { businessError, isCaptchaError } from '../utils/errors.js'
-import { classifyLink, normalizeImageUrl, parseCoolapkTarget } from '../utils/links.js'
+import { normalizeImageUrl, parseCoolapkTarget } from '../utils/links.js'
+import { openExternalUrl, openLink, openTarget as dispatchTarget } from '../utils/navigation.js'
 import { plainText } from '../utils/rich-text.js'
 import { createPaginator } from '../utils/paginator.js'
 import { addHistory, isFavorite, libraryVersion, toggleFavorite } from '../utils/library.js'
-import { confirmDialog, openDetail, openImage, setDetailTitle, showToast } from '../stores/app.js'
+import { openImage, setDetailTitle, showToast } from '../stores/app.js'
 import { relativeTime } from '../utils/time.js'
 
 const props = defineProps({
@@ -187,12 +188,7 @@ function toggleAuthorOnly() {
 }
 
 function openTarget(target) {
-  if (!target) return
-  if (target.type === 'search') {
-    router.push({ path: '/search', query: { q: target.keyword } })
-    return
-  }
-  openDetail(target)
+  dispatchTarget(target, router)
 }
 
 function openUser() {
@@ -239,31 +235,12 @@ function openQuote() {
 async function openShareUrl(rawUrl) {
   const url = String(rawUrl || '').trim()
   if (!url) return
-  const info = classifyLink(url)
-  if (info.kind === 'internal') {
-    openTarget(info.target)
-    return
-  }
-  if (info.kind === 'external') {
-    if (!(await confirmDialog('在浏览器打开该链接？\n' + info.url))) return
-    try {
-      await api.openExternal(info.url)
-    } catch (err) {
-      showToast(err.message || '打开失败', 'error')
-    }
-    return
-  }
-  showToast('不支持的链接')
+  await openLink(url, router)
 }
 
 async function openOriginalFeed() {
   const url = 'https://www.coolapk.com/feed/' + encodeURIComponent(props.id)
-  if (!(await confirmDialog('在浏览器打开酷安原网页查看完整内容与评论？'))) return
-  try {
-    await api.openExternal(url)
-  } catch (err) {
-    showToast(err.message || '打开失败', 'error')
-  }
+  await openExternalUrl(url, '在浏览器打开酷安原网页查看完整内容与评论？')
 }
 
 async function refreshDeviceAndReplies() {
@@ -291,8 +268,12 @@ async function copyLink() {
 
 function toggleFav() {
   if (!detail.value) return
-  const added = toggleFavorite(detail.value)
-  showToast(added ? '已加入本地收藏' : '已取消收藏')
+  const res = toggleFavorite(detail.value)
+  if (!res.ok) {
+    showToast(res.error || '收藏保存失败', 'error')
+    return
+  }
+  showToast(res.favorited ? '已加入本地收藏' : '已取消收藏')
 }
 
 async function loadMoreNested(reply) {

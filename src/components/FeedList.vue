@@ -5,8 +5,9 @@ import FeedCard from './FeedCard.vue'
 import LoadingState from './LoadingState.vue'
 import EmptyState from './EmptyState.vue'
 import ErrorState from './ErrorState.vue'
-import { appState, openDetail } from '../stores/app.js'
+import { appState } from '../stores/app.js'
 import { deleteFeedCache, getFeedCache, setFeedCache } from '../stores/feed-cache.js'
+import { openTarget } from '../utils/navigation.js'
 import { createPaginator } from '../utils/paginator.js'
 
 const props = defineProps({
@@ -28,12 +29,7 @@ const paginator = createPaginator({ fetchPage: (params) => props.fetcher(params)
 const { state, refresh, loadMore, snapshot, restore } = paginator
 
 function open(target) {
-  if (!target) return
-  if (target.type === 'search') {
-    router.push({ path: '/search', query: { q: target.keyword } })
-    return
-  }
-  openDetail(target)
+  openTarget(target, router)
 }
 
 const itemKeys = new WeakMap()

@@ -1,3 +1,11 @@
+export function safeDecodeURIComponent(raw) {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 export function normalizeImageUrl(raw) {
   let value = String(raw || '').trim().replace(/^["']+|["']+$/g, '').trim()
   if (!value) return null
@@ -33,11 +41,11 @@ export function parseCoolapkTarget(input) {
     }
     const host = url.hostname.toLowerCase()
     const parts = url.pathname.split('/').filter(Boolean)
-    if (host === 'feed' && parts[0]) return { type: 'feed', id: decodeURIComponent(parts[0]) }
-    if (host === 'u' && parts[0]) return { type: 'user', id: decodeURIComponent(parts[0]) }
-    if (host === 'apk' && parts[0]) return { type: 'app', id: decodeURIComponent(parts[0]) }
-    if (host === 'product' && parts[0]) return { type: 'product', id: decodeURIComponent(parts[0]) }
-    if (host.includes('coolapk.com')) return parseCoolapkPath(url.pathname)
+    if (host === 'feed' && parts[0]) return { type: 'feed', id: safeDecodeURIComponent(parts[0]) }
+    if (host === 'u' && parts[0]) return { type: 'user', id: safeDecodeURIComponent(parts[0]) }
+    if (host === 'apk' && parts[0]) return { type: 'app', id: safeDecodeURIComponent(parts[0]) }
+    if (host === 'product' && parts[0]) return { type: 'product', id: safeDecodeURIComponent(parts[0]) }
+    if (host === 'coolapk.com' || host.endsWith('.coolapk.com')) return parseCoolapkPath(url.pathname)
     return null
   }
 
@@ -55,7 +63,7 @@ export function parseCoolapkTarget(input) {
 function parseCoolapkPath(pathname) {
   const parts = pathname.split('/').filter(Boolean)
   const head = (parts[0] || '').toLowerCase()
-  const id = parts[1] ? decodeURIComponent(parts[1]) : ''
+  const id = parts[1] ? safeDecodeURIComponent(parts[1]) : ''
   if (head === 'feed' && id) return { type: 'feed', id }
   if (head === 'u' && id) return { type: 'user', id }
   if ((head === 'apk' || head === 'game') && id) return { type: 'app', id }
@@ -70,7 +78,16 @@ export function classifyLink(href) {
   if (/^(javascript|data|file|vbscript):/i.test(value)) return { kind: 'blocked' }
   const target = parseCoolapkTarget(value)
   if (target) return { kind: 'internal', target }
-  if (/^https?:\/\//i.test(value)) return { kind: 'external', url: value }
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value)
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        return { kind: 'external', url: url.toString() }
+      }
+    } catch {
+      return { kind: 'blocked' }
+    }
+  }
   return { kind: 'blocked' }
 }
 
@@ -84,7 +101,12 @@ export function parseDetailKey(key) {
   const index = key.indexOf(':')
   if (index <= 0) return null
   const type = key.slice(0, index)
-  const id = decodeURIComponent(key.slice(index + 1))
+  let id
+  try {
+    id = decodeURIComponent(key.slice(index + 1))
+  } catch {
+    return null
+  }
   if (!['feed', 'user', 'app', 'topic', 'product', 'page'].includes(type) || !id) return null
   return { type, id }
 }

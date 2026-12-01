@@ -3,12 +3,16 @@ import { computed } from 'vue'
 import RichText from './RichText.vue'
 import MediaGrid from './MediaGrid.vue'
 import ProxiedImage from './ProxiedImage.vue'
-import { classifyLink, parseCoolapkTarget } from '../utils/links.js'
+import { parseCoolapkTarget } from '../utils/links.js'
+import { openLink } from '../utils/navigation.js'
 import { plainText } from '../utils/rich-text.js'
 import { relativeTime } from '../utils/time.js'
-import { confirmDialog, showToast } from '../stores/app.js'
+import { showToast } from '../stores/app.js'
 import { api } from '../api/client.js'
 import { isFavorite, libraryVersion, toggleFavorite } from '../utils/library.js'
+import { useRouter } from 'vue-router'
+
+const router = useRouter()
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -60,9 +64,11 @@ const quoteThumb = computed(() => {
 })
 const hasExtraLink = computed(() => Boolean(props.item.extra_title || props.item.extra_url))
 
+const itemId = computed(() => props.item.id ?? props.item.entityId)
+
 const favorited = computed(() => {
   libraryVersion.favorites
-  return isFavorite(props.item.id)
+  return itemId.value !== undefined && itemId.value !== null ? isFavorite(itemId.value) : false
 })
 
 const replyCount = computed(() => props.item.replynum || props.item.commentnum || props.item.commentNum || 0)
@@ -105,25 +111,12 @@ function openUser() {
 async function openExtraLink() {
   const rawUrl = props.item.extra_url || ''
   if (!rawUrl) return
-  const info = classifyLink(rawUrl)
-  if (info.kind === 'internal') {
-    emit('open', info.target)
-    return
-  }
-  if (info.kind === 'external') {
-    if (!(await confirmDialog('在浏览器打开该分享链接？\n' + info.url))) return
-    try {
-      await api.openExternal(info.url)
-    } catch (error) {
-      showToast(error.message || '打开失败', 'error')
-    }
-    return
-  }
-  showToast('不支持的分享链接')
+  await openLink(rawUrl, router, { confirmText: '在浏览器打开该分享链接？\n' + rawUrl })
 }
 
 async function copyLink() {
-  const url = 'https://www.coolapk.com/feed/' + encodeURIComponent(props.item.id)
+  if (itemId.value === undefined || itemId.value === null) return
+  const url = 'https://www.coolapk.com/feed/' + encodeURIComponent(itemId.value)
   try {
     await api.copyText(url)
     showToast('已复制动态链接')
@@ -133,8 +126,12 @@ async function copyLink() {
 }
 
 function toggleFav() {
-  const added = toggleFavorite(props.item)
-  showToast(added ? '已加入本地收藏' : '已取消收藏')
+  const res = toggleFavorite(props.item)
+  if (!res.ok) {
+    showToast(res.error || '收藏保存失败', 'error')
+    return
+  }
+  showToast(res.favorited ? '已加入本地收藏' : '已取消收藏')
 }
 </script>
 

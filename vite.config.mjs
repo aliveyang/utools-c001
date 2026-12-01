@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -27,14 +28,11 @@ function copyRuntime() {
         }
       }
 
-      // bcryptjs 为纯 JS 运行时依赖；只随包提交运行时必需文件与许可证
+      // bcryptjs 为纯 JS 运行时依赖；完整复制包目录保证运行与依赖一致性
       const bcryptSrc = resolve(ROOT, 'node_modules', 'bcryptjs')
       const bcryptOut = resolve(ROOT, 'dist', 'node_modules', 'bcryptjs')
-      for (const rel of ['package.json', 'LICENSE', 'README.md', 'umd/index.js', 'umd/package.json']) {
-        const dest = resolve(bcryptOut, rel)
-        mkdirSync(dirname(dest), { recursive: true })
-        copyFileSync(resolve(bcryptSrc, rel), dest)
-      }
+      mkdirSync(resolve(ROOT, 'dist', 'node_modules'), { recursive: true })
+      cpSync(bcryptSrc, bcryptOut, { recursive: true })
 
       const pluginPath = resolve(ROOT, 'dist', 'plugin.json')
       try {

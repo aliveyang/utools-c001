@@ -68,9 +68,11 @@ export function releaseImage(url) {
   const rec = refCounts.get(url)
   if (!rec) return
   rec.count = Math.max(0, rec.count - 1)
-  if (rec.count === 0 && rec.evicted) {
+  if (rec.count === 0) {
     refCounts.delete(url)
-    URL.revokeObjectURL(url)
+    if (rec.evicted) {
+      URL.revokeObjectURL(url)
+    }
   }
 }
 

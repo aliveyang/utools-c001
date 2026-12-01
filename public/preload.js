@@ -2,6 +2,8 @@
 // 核心逻辑在 shared/*.cjs（dev 用 ../shared，构建后 dist 用 ./shared）
 'use strict'
 
+const path = require('node:path')
+
 function loadShared(name) {
   for (const rel of ['./shared/' + name, '../shared/' + name]) {
     try {
@@ -16,6 +18,7 @@ function loadShared(name) {
 const storeMod = loadShared('local-store.cjs')
 const signerMod = loadShared('signer.cjs')
 const httpMod = loadShared('http.cjs')
+const szlmMod = loadShared('szlm.cjs')
 const apiMod = loadShared('api.cjs')
 const imagesMod = loadShared('images.cjs')
 
@@ -31,6 +34,9 @@ if (!storeMod || !signerMod || !apiMod) {
     signer = signerMod.createSigner()
     store = storeMod.createStore({ createDevice: () => signerMod.createDevice() })
     api = apiMod.createApi({ store, signer })
+    if (imagesMod && typeof imagesMod.configure === 'function') {
+      imagesMod.configure({ cacheDir: path.join(store.tempRoot, 'cache', 'images') })
+    }
   } catch (error) {
     coreError = error && error.message ? String(error.message) : '核心模块初始化失败'
   }
@@ -80,11 +86,23 @@ function idStr(value, name, max = 40) {
   return str(value, name, max)
 }
 
+function safeIdStr(value, name, max = 40) {
+  const out = idStr(value, name, max)
+  if (!/^[A-Za-z0-9._-]+$/.test(out)) throw argError(name)
+  return out
+}
+
 function optStr(value, name, max = 500) {
   if (value === undefined || value === null || value === '') return null
   if (typeof value === 'number' && Number.isFinite(value)) value = String(value)
   if (typeof value !== 'string' || value.length > max) throw argError(name)
   return value
+}
+
+function optTokenStr(value, name, max = 100) {
+  const out = optStr(value, name, max)
+  if (out !== null && !/^[A-Za-z0-9_,-]+$/.test(out)) throw argError(name)
+  return out
 }
 
 function int(value, name, min = 1, max = 100000) {
@@ -124,18 +142,18 @@ function validateTopicFeed(p = {}) {
 }
 
 function validateFeedDetail(p = {}) {
-  return { id: idStr(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40) }
+  return { id: safeIdStr(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40) }
 }
 
 function validateReplies(p = {}) {
   return {
-    id: idStr(p.id, 'id', 40),
+    id: safeIdStr(p.id, 'id', 40),
     listType: pickEnum(p.listType, 'listType', ['', 'lastupdate_desc', 'dateline_desc', 'popular'], ''),
     page: int(p.page || 1, 'page'),
     firstItem: optStr(p.firstItem, 'firstItem'),
     lastItem: optStr(p.lastItem, 'lastItem'),
     discussMode: int(p.discussMode === undefined ? 1 : p.discussMode, 'discussMode', 0, 9),
-    feedType: optStr(p.feedType, 'feedType', 40) || 'feed',
+    feedType: optTokenStr(p.feedType, 'feedType', 40) || 'feed',
     blockStatus: int(p.blockStatus === undefined ? 0 : p.blockStatus, 'blockStatus', 0, 9),
     fromFeedAuthor: int(p.fromFeedAuthor === undefined ? 0 : p.fromFeedAuthor, 'fromFeedAuthor', 0, 1),
   }
@@ -143,7 +161,7 @@ function validateReplies(p = {}) {
 
 function validateReply2(p = {}) {
   return {
-    id: idStr(p.id, 'id', 40),
+    id: safeIdStr(p.id, 'id', 40),
     page: int(p.page || 1, 'page'),
     firstItem: optStr(p.firstItem, 'firstItem'),
     lastItem: optStr(p.lastItem, 'lastItem'),
@@ -153,28 +171,28 @@ function validateReply2(p = {}) {
 function validateSearch(p = {}) {
   return {
     type: pickEnum(p.type, 'type', ['feed', 'apk', 'game', 'product', 'user', 'feedTopic'], 'feed'),
-    feedType: optStr(p.feedType, 'feedType', 40) || '',
-    sort: optStr(p.sort, 'sort', 40) || '',
+    feedType: optTokenStr(p.feedType, 'feedType', 40) || '',
+    sort: optTokenStr(p.sort, 'sort', 40) || '',
     keyword: str(p.keyword, 'keyword', 200),
-    pageType: optStr(p.pageType, 'pageType', 100),
-    pageParam: optStr(p.pageParam, 'pageParam', 100),
+    pageType: optTokenStr(p.pageType, 'pageType', 100),
+    pageParam: optTokenStr(p.pageParam, 'pageParam', 100),
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
   }
 }
 
 function validateUid(p = {}) {
-  return { uid: idStr(p.uid, 'uid', 40) }
+  return { uid: safeIdStr(p.uid, 'uid', 40) }
 }
 
 function validateUserFeeds(p = {}) {
-  return { uid: idStr(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem') }
+  return { uid: safeIdStr(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem') }
 }
 
 function validatePageDataList(p = {}) {
   return {
     preset: pickEnum(p.preset, 'preset', ['apkComments'], 'apkComments'),
-    id: str(p.id, 'id', 40),
+    id: safeIdStr(p.id, 'id', 40),
     sort: pickEnum(p.sort, 'sort', ['', 'dateline_desc', 'popular'], ''),
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
@@ -202,7 +220,7 @@ function validateTopicDiscussion(p = {}) {
 
 function validateProductDiscussion(p = {}) {
   return {
-    id: str(p.id, 'id', 40),
+    id: safeIdStr(p.id, 'id', 40),
     tabKey: optStr(p.tabKey, 'tabKey', 40) || 'product:1',
     page: int(p.page || 1, 'page'),
     lastItem: optStr(p.lastItem, 'lastItem'),
@@ -253,7 +271,7 @@ const bridge = {
   },
   product: {
     categories: () => bridgeCall(() => api.productCategories()),
-    detail: (p) => bridgeCall(() => api.productDetail({ id: str(p && p.id, 'id', 40) })),
+    detail: (p) => bridgeCall(() => api.productDetail({ id: safeIdStr(p && p.id, 'id', 40) })),
     discussions: (p) => bridgeCall(() => api.productDiscussions(validateProductDiscussion(p))),
   },
   feed: {
@@ -269,7 +287,7 @@ const bridge = {
     feeds: (p) => bridgeCall(() => api.userFeeds(validateUserFeeds(p))),
   },
   apk: {
-    detail: (p) => bridgeCall(() => api.apkDetail({ id: str(p && p.id, 'id', 40) })),
+    detail: (p) => bridgeCall(() => api.apkDetail({ id: safeIdStr(p && p.id, 'id', 40) })),
   },
   topic: {
     detail: (p) => bridgeCall(() => api.topicDetail({ tag: str(p && p.tag, 'tag', 100) })),
@@ -329,6 +347,7 @@ if (typeof utools !== 'undefined' && utools) {
       window.dispatchEvent(new CustomEvent('c001:out', { detail: Boolean(isKill) }))
       if (isKill) {
         if (httpMod && typeof httpMod.abortAll === 'function') httpMod.abortAll()
+        if (szlmMod && typeof szlmMod.abortAll === 'function') szlmMod.abortAll()
         if (imagesMod && typeof imagesMod.abortAll === 'function') imagesMod.abortAll()
       }
     })

@@ -54,7 +54,6 @@ function rememberTabs(map, key, tabs) {
   if (map.size > 50) map.delete(map.keys().next().value)
 }
 
-const IGNORED_COOKIE_KEYS = new Set(['uid', 'username', 'token'])
 const MAX_PAGE_LINKS = 500
 
 function isSafeInternalPageUrl(raw) {
@@ -110,14 +109,15 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
   function captureSetCookie(headers) {
     const raw = headers && headers['set-cookie']
     if (!raw) return
-    const first = Array.isArray(raw) ? raw[0] : raw
-    if (!first) return
-    const pair = String(first).split(';')[0].trim()
-    const eq = pair.indexOf('=')
-    if (eq <= 0) return
-    const name = pair.slice(0, eq)
-    if (IGNORED_COOKIE_KEYS.has(name)) return
-    sessid = pair
+    const list = Array.isArray(raw) ? raw : [raw]
+    for (const item of list) {
+      if (!item) continue
+      const pair = String(item).split(';')[0].trim()
+      if (/^SESSID=/.test(pair)) {
+        sessid = pair
+        break
+      }
+    }
   }
 
   async function buildHeaders(device) {
@@ -490,7 +490,7 @@ function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn 
     }
     if (!id) throw Object.assign(new Error('缺少应用 id'), { code: 'E_ARG' })
     const sortPart = sort === 'dateline_desc' || sort === 'popular' ? '&sort=' + sort : ''
-    const url = '/page?url=/feed/apkCommentList?id=' + id + sortPart
+    const url = '/page?url=/feed/apkCommentList?id=' + encodeURIComponent(String(id)) + sortPart
     const title = sort === 'dateline_desc' ? '最新发布' : sort === 'popular' ? '热度排序' : '最近回复'
     return apiRequest({
       path: '/v6/page/dataList',

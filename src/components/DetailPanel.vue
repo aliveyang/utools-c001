@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
-import { appState, backDetail, bumpDetailRefresh, closeDetail, confirmDialog, showToast } from '../stores/app.js'
-import { api } from '../api/client.js'
+import { appState, backDetail, bumpDetailRefresh, closeDetail } from '../stores/app.js'
+import { openExternalUrl } from '../utils/navigation.js'
 import FeedDetailView from '../views/FeedDetailView.vue'
 import UserDetailView from '../views/UserDetailView.vue'
 import AppDetailView from '../views/AppDetailView.vue'
@@ -37,12 +37,7 @@ const originalUrl = computed(() => {
 
 async function openOriginal() {
   if (!originalUrl.value) return
-  if (!(await confirmDialog('在浏览器打开酷安原网页？'))) return
-  try {
-    await api.openExternal(originalUrl.value)
-  } catch (error) {
-    showToast(error.message || '打开失败')
-  }
+  await openExternalUrl(originalUrl.value, '在浏览器打开酷安原网页？')
 }
 </script>
 

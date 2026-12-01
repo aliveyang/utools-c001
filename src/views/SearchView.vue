@@ -3,8 +3,9 @@ import { computed, nextTick, onActivated, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FeedList from '../components/FeedList.vue'
 import { api } from '../api/client.js'
-import { appState, openDetail } from '../stores/app.js'
+import { appState } from '../stores/app.js'
 import { parseCoolapkTarget } from '../utils/links.js'
+import { openTarget } from '../utils/navigation.js'
 import { storageGet, storageSet } from '../utils/storage.js'
 
 defineOptions({ name: 'SearchView' })
@@ -81,7 +82,7 @@ function submit() {
   if (!q) return
   const target = parseCoolapkTarget(q)
   if (target) {
-    openDetail(target)
+    openTarget(target, router)
     return
   }
   searchTick.value += 1

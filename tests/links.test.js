@@ -41,5 +41,13 @@ describe('links', () => {
     expect(parseDetailKey(key)).toEqual(detail)
     expect(parseDetailKey('page:p%3A1234567890ab')).toEqual({ type: 'page', id: 'p:1234567890ab' })
     expect(parseDetailKey('unknown:1')).toBe(null)
+    expect(parseDetailKey('feed:%E0%A4%A')).toBe(null)
+  })
+
+  it('handles malformed percent-encoding and strict host checks safely', () => {
+    expect(parseCoolapkTarget('/t/%E0%A4%A')).toEqual({ type: 'topic', id: '%E0%A4%A' })
+    expect(parseCoolapkTarget('coolmarket://feed/%E0%A4%A')).toEqual({ type: 'feed', id: '%E0%A4%A' })
+    expect(parseCoolapkTarget('coolmarket://evilcoolapk.com/feed/1')).toBe(null)
+    expect(classifyLink('https://[invalid-host').kind).toBe('blocked')
   })
 })

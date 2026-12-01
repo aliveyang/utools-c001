@@ -23,8 +23,20 @@ describe('http', () => {
     expect(http.buildPath('/v6/x?extra=', { a: 1 })).toBe('/v6/x?extra=&a=1')
   })
 
-  it('decompresses gzip responses', () => {
+  it('decompresses gzip responses and blocks oversized payloads', () => {
     const raw = zlib.gzipSync(Buffer.from('hello', 'utf8'))
     expect(http.decompress(raw, 'gzip').toString('utf8')).toBe('hello')
+
+    const bomb = zlib.gzipSync(Buffer.alloc(http.MAX_RESPONSE_BYTES + 1024, 65))
+    expect(() => http.decompress(bomb, 'gzip')).toThrow()
+  })
+
+  it('aborts throttled requests via abortAll', async () => {
+    const first = http.request({ host: 'example.com', path: '/a' })
+    await expect(first).rejects.toMatchObject({ code: 'E_HOST' })
+
+    const p = http.request({ host: 'api.coolapk.com', path: '/v6/test-abort' })
+    http.abortAll()
+    await expect(p).rejects.toMatchObject({ code: 'E_ABORT' })
   })
 })

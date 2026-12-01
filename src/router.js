@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { prefs } from './stores/prefs.js'
+import { safeDecodeURIComponent } from './utils/links.js'
 import HomeView from './views/HomeView.vue'
 import SearchView from './views/SearchView.vue'
 import FavoritesView from './views/FavoritesView.vue'
@@ -34,7 +35,7 @@ router.beforeEach((to) => {
   for (const [pattern, type] of DETAIL_PATTERNS) {
     const match = pattern.exec(to.path)
     if (match) {
-      const id = decodeURIComponent(match[1])
+      const id = safeDecodeURIComponent(match[1])
       return {
         path: '/home/top',
         query: { ...to.query, detail: type + ':' + encodeURIComponent(id) },

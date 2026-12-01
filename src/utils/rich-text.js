@@ -13,7 +13,28 @@ const ALLOWED_ATTRS = {
   IMG: new Set(['src', 'alt']),
 }
 
+const MAX_TEXT_CACHE = 200
+const htmlCache = new Map()
+const textCache = new Map()
 let sharedParser = null
+
+function getCached(map, key) {
+  if (!map.has(key)) return undefined
+  const value = map.get(key)
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function setCached(map, key, value) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_TEXT_CACHE) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
 
 function getParser() {
   if (!sharedParser && typeof DOMParser !== 'undefined') {
@@ -26,7 +47,9 @@ function safeHref(raw) {
   const value = String(raw || '').trim()
   if (!value) return null
   if (/^(javascript|data|file|vbscript):/i.test(value)) return null
-  if (/^coolmarket:/i.test(value)) return value
+  // 拒绝协议相对链接（//evil.com），仅放行站内单斜杠路径。
+  if (value.startsWith('//')) return null
+  if (/^(?:coolmarket|searchtab):/i.test(value)) return value
   if (/^https?:\/\//i.test(value)) return value
   if (value.startsWith('/')) return value
   return null
@@ -113,13 +136,29 @@ function parseSanitizedDoc(html, options = {}) {
 }
 
 export function sanitizeHtml(html, options = {}) {
-  const doc = parseSanitizedDoc(html, options)
-  return doc ? doc.body.innerHTML : ''
+  if (html === undefined || html === null || html === '') return ''
+  const raw = String(html)
+  const defer = Boolean(options && options.deferImages)
+  const placeholder = defer ? String(options.placeholder || '') : ''
+  const cacheKey = `${defer ? 1 : 0}:${placeholder}\x00${raw}`
+  const hit = getCached(htmlCache, cacheKey)
+  if (hit !== undefined) return hit
+  const doc = parseSanitizedDoc(raw, options)
+  const out = doc ? doc.body.innerHTML : ''
+  if (raw.length <= 20000) setCached(htmlCache, cacheKey, out)
+  return out
 }
 
 export function plainText(html, max = 300) {
-  const doc = parseSanitizedDoc(html)
+  if (html === undefined || html === null || html === '') return ''
+  const raw = String(html)
+  const cacheKey = `${max}\x00${raw}`
+  const hit = getCached(textCache, cacheKey)
+  if (hit !== undefined) return hit
+  const doc = parseSanitizedDoc(raw)
   if (!doc) return ''
   const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim()
-  return text.length > max ? text.slice(0, max) + '…' : text
+  const out = text.length > max ? text.slice(0, max) + '…' : text
+  if (raw.length <= 20000) setCached(textCache, cacheKey, out)
+  return out
 }

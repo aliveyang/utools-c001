@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { appState, backDetail, bumpDetailRefresh, bumpRefresh, openDetail, showToast } from '../stores/app.js'
+import { appState, backDetail, bumpDetailRefresh, bumpRefresh, showToast } from '../stores/app.js'
 import { prefs, setPref } from '../stores/prefs.js'
 import { parseCoolapkTarget } from '../utils/links.js'
+import { openTarget } from '../utils/navigation.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -63,7 +64,7 @@ function submitSearch() {
   if (!q) return
   const target = parseCoolapkTarget(q)
   if (target) {
-    openDetail(target)
+    openTarget(target, router)
     return
   }
   router.push({ path: '/search', query: { q } })
@@ -99,7 +100,7 @@ async function pasteLink() {
       showToast('剪贴板中没有可识别的酷安链接')
       return
     }
-    openDetail(target)
+    openTarget(target, router)
   } catch {
     showToast('无法读取剪贴板，请确认已授权或直接在搜索框粘贴', 'error')
   }

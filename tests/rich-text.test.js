@@ -43,4 +43,15 @@ describe('rich-text sanitizer', () => {
     expect(safe).toContain('src="data:image/svg+xml,ok"')
     expect(safe).not.toContain('loading=')
   })
+
+  it('strips protocol-relative links while keeping searchtab and internal paths', () => {
+    const safe = sanitizeHtml(
+      '<a href="//evil.com/phish">bad</a>' +
+      '<a href="searchTab://all?keyword=test">search</a>' +
+      '<a href="/feed/123">ok</a>',
+    )
+    expect(safe).not.toContain('//evil.com')
+    expect(safe).toContain('searchTab://all?keyword=test')
+    expect(safe).toContain('href="/feed/123"')
+  })
 })

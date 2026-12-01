@@ -50,13 +50,14 @@ function buildPath(pathname, query) {
 function decompress(buffer, encoding) {
   const enc = String(encoding || '').toLowerCase()
   if (!buffer || !buffer.length || !enc) return buffer
-  if (enc.includes('br')) return zlib.brotliDecompressSync(buffer)
-  if (enc.includes('gzip')) return zlib.gunzipSync(buffer)
+  const opts = { maxOutputLength: MAX_RESPONSE_BYTES }
+  if (enc.includes('br')) return zlib.brotliDecompressSync(buffer, opts)
+  if (enc.includes('gzip')) return zlib.gunzipSync(buffer, opts)
   if (enc.includes('deflate')) {
     try {
-      return zlib.inflateSync(buffer)
+      return zlib.inflateSync(buffer, opts)
     } catch {
-      return zlib.inflateRawSync(buffer)
+      return zlib.inflateRawSync(buffer, opts)
     }
   }
   return buffer
@@ -65,13 +66,14 @@ function decompress(buffer, encoding) {
 async function decompressAsync(buffer, encoding) {
   const enc = String(encoding || '').toLowerCase()
   if (!buffer || !buffer.length || !enc) return buffer
-  if (enc.includes('br')) return brotliDecompressAsync(buffer)
-  if (enc.includes('gzip')) return gunzipAsync(buffer)
+  const opts = { maxOutputLength: MAX_RESPONSE_BYTES }
+  if (enc.includes('br')) return brotliDecompressAsync(buffer, opts)
+  if (enc.includes('gzip')) return gunzipAsync(buffer, opts)
   if (enc.includes('deflate')) {
     try {
-      return await inflateAsync(buffer)
+      return await inflateAsync(buffer, opts)
     } catch {
-      return inflateRawAsync(buffer)
+      return inflateRawAsync(buffer, opts)
     }
   }
   return buffer
@@ -99,6 +101,21 @@ const waiters = []
 const activeRequests = new Set()
 const lastAt = new Map()
 const chains = new Map()
+let sessionAbort = new AbortController()
+
+function combineSignals(sessionSignal, userSignal) {
+  if (!userSignal) return sessionSignal
+  if (sessionSignal.aborted) return sessionSignal
+  if (userSignal.aborted) return userSignal
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([sessionSignal, userSignal])
+  }
+  const combined = new AbortController()
+  const onAbort = () => combined.abort()
+  sessionSignal.addEventListener('abort', onAbort, { once: true })
+  userSignal.addEventListener('abort', onAbort, { once: true })
+  return combined.signal
+}
 
 function acquire(signal) {
   if (signal && signal.aborted) {
@@ -138,6 +155,8 @@ function release() {
 
 function abortAll() {
   const err = new HttpError('请求已取消', { code: 'E_ABORT', retryable: false })
+  sessionAbort.abort(err)
+  sessionAbort = new AbortController()
   while (waiters.length) {
     const entry = waiters.shift()
     if (entry && entry.reject) entry.reject(err)
@@ -151,15 +170,34 @@ function abortAll() {
   }
 }
 
-function throttle(key) {
+function pruneLastAt(now) {
+  if (lastAt.size <= 100) return
+  const expireBefore = now - 60000
+  for (const [k, ts] of lastAt) {
+    if (ts < expireBefore) lastAt.delete(k)
+  }
+}
+
+function throttle(key, signal) {
+  if (signal && signal.aborted) {
+    return Promise.reject(new HttpError('请求已取消', { code: 'E_ABORT', retryable: false }))
+  }
   const prev = chains.get(key) || Promise.resolve()
-  const next = prev.then(async () => {
+  const next = prev.catch(() => {}).then(async () => {
+    if (signal && signal.aborted) {
+      throw new HttpError('请求已取消', { code: 'E_ABORT', retryable: false })
+    }
     const last = lastAt.get(key) || 0
     const wait = RATE_LIMIT_MS - (Date.now() - last)
-    if (wait > 0) await delay(wait)
-    lastAt.set(key, Date.now())
+    if (wait > 0) await delay(wait, signal)
+    const now = Date.now()
+    lastAt.set(key, now)
+    pruneLastAt(now)
   })
-  chains.set(key, next.catch(() => {}))
+  const settled = next.catch(() => {}).finally(() => {
+    if (chains.get(key) === settled) chains.delete(key)
+  })
+  chains.set(key, settled)
   return next
 }
 
@@ -218,7 +256,7 @@ function doRequest({ host, path, method, body, headers, redirect, timeout, redir
             finish(reject, new HttpError('重定向地址无效', { code: 'E_REDIRECT', retryable: false }))
             return
           }
-          if (!ALLOWED_HOSTS.has(next.hostname)) {
+          if (next.protocol !== 'https:' || next.port || !ALLOWED_HOSTS.has(next.hostname)) {
             finish(reject, new HttpError('重定向域名不在白名单', { code: 'E_HOST', retryable: false }))
             return
           }
@@ -309,6 +347,7 @@ async function request(options) {
   }
 
   const throttleKey = host + path.split('?')[0]
+  const effectiveSignal = combineSignals(sessionAbort.signal, signal)
   const attempt = () => doRequest({
     host,
     path,
@@ -318,12 +357,12 @@ async function request(options) {
     redirect,
     timeout,
     redirectsLeft: maxRedirects,
-    signal,
+    signal: effectiveSignal,
   })
 
   // 先限速再占并发槽，避免单端点排队或退避休眠阻塞其它端点的并发请求。
-  await throttle(throttleKey)
-  await acquire(signal)
+  await throttle(throttleKey, effectiveSignal)
+  await acquire(effectiveSignal)
   try {
     return await attempt()
   } catch (error) {
@@ -332,9 +371,9 @@ async function request(options) {
     release()
   }
 
-  await delay(300, signal)
-  await throttle(throttleKey)
-  await acquire(signal)
+  await delay(300, effectiveSignal)
+  await throttle(throttleKey, effectiveSignal)
+  await acquire(effectiveSignal)
   try {
     return await attempt()
   } finally {
@@ -358,6 +397,7 @@ async function requestJson(options) {
 }
 
 module.exports = {
+  MAX_RESPONSE_BYTES,
   HttpError,
   assertAllowedHost,
   buildPath,

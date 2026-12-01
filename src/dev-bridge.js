@@ -57,14 +57,22 @@ async function remote(method, args) {
     })
     const json = await res.json()
     if (!json || json.ok !== true) {
-      const error = new Error((json && json.error && json.error.message) || 'dev api error')
-      error.code = json && json.error && json.error.code
-      error.httpStatus = json && json.error && json.error.httpStatus
-      error.messageStatus = json && json.error && json.error.messageStatus
-      error.fromServer = true
-      throw error
+      const err = (json && json.error) || {}
+      return {
+        ok: false,
+        error: {
+          code: err.code || 'E_DEV',
+          message: err.message || 'dev api error',
+          retryable: Boolean(err.retryable),
+          httpStatus: err.httpStatus,
+          messageStatus: err.messageStatus,
+        },
+      }
     }
     return { ok: true, data: json.data }
+  } catch (error) {
+    const isAbort = error && error.name === 'AbortError'
+    return fail(isAbort ? '请求超时' : (error && error.message) || 'dev api error', isAbort ? 'E_TIMEOUT' : 'E_DEV')
   } finally {
     clearTimeout(timer)
   }

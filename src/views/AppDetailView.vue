@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import RichText from '../components/RichText.vue'
 import FeedCard from '../components/FeedCard.vue'
 import ProxiedImage from '../components/ProxiedImage.vue'
@@ -10,12 +11,15 @@ import { api } from '../api/client.js'
 import { businessError } from '../utils/errors.js'
 import { createPaginator } from '../utils/paginator.js'
 import { normalizeImageUrl } from '../utils/links.js'
-import { openDetail, openImage, setDetailTitle } from '../stores/app.js'
+import { openImage, setDetailTitle } from '../stores/app.js'
+import { openTarget } from '../utils/navigation.js'
 import { relativeTime } from '../utils/time.js'
 
 const props = defineProps({
   id: { type: String, required: true },
 })
+
+const router = useRouter()
 
 const detail = ref(null)
 const loading = ref(false)
@@ -84,7 +88,7 @@ function changeSort() {
 }
 
 function open(target) {
-  openDetail(target)
+  openTarget(target, router)
 }
 
 watch(() => props.id, load)

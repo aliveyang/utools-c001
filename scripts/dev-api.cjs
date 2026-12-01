@@ -24,6 +24,7 @@ const images = require('../shared/images.cjs')
 const signer = signerMod.createSigner()
 const store = createStore({ createDevice: () => signerMod.createDevice() })
 const api = createApi({ store, signer })
+images.configure({ cacheDir: path.join(dataDir, 'cache', 'images') })
 
 const handlers = {
   'app.meta': () => api.meta(),

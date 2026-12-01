@@ -13,6 +13,8 @@ const POOL_KEY = Buffer.from('xp7j@&!v5]2k#+3z{n9$q^r%[8f1*d4e:c>0l?m/6)yb-=w}',
 
 const DUID_PATTERN = /^[A-Za-z0-9_+/.=-]{8,4096}$/
 const SEED_PATTERN = /^[0-9a-f]{32}$/
+const activeRequests = new Set()
+let sessionAbort = new AbortController()
 
 class SzlmDuidError extends Error {
   constructor(message) {
@@ -201,15 +203,33 @@ function decodeId(raw) {
 }
 
 function defaultPost(url, body) {
+  const signal = sessionAbort.signal
+  if (signal.aborted) {
+    return Promise.reject(Object.assign(new SzlmDuidError('设备标识请求已取消'), { code: 'E_ABORT' }))
+  }
   return new Promise((resolve, reject) => {
     let settled = false
+    let req = null
+    const onAbort = () => {
+      const err = Object.assign(new SzlmDuidError('设备标识请求已取消'), { code: 'E_ABORT' })
+      if (req) {
+        try {
+          req.destroy(err)
+        } catch {
+          // ignore
+        }
+      }
+      finish(reject, err)
+    }
     const finish = (fn, val) => {
       if (settled) return
       settled = true
+      signal.removeEventListener('abort', onAbort)
+      if (req) activeRequests.delete(req)
       fn(val)
     }
 
-    const req = https.request({
+    req = https.request({
       hostname: url.hostname,
       port: url.port || undefined,
       path: url.pathname + url.search,
@@ -241,14 +261,36 @@ function defaultPost(url, body) {
       res.on('end', () => finish(resolve, Buffer.concat(chunks)))
     })
 
+    activeRequests.add(req)
+    signal.addEventListener('abort', onAbort, { once: true })
+
     req.on('timeout', () => {
       req.destroy()
       finish(reject, new SzlmDuidError('设备标识服务连接超时'))
     })
-    req.on('error', () => finish(reject, new SzlmDuidError('无法连接设备标识服务')))
+    req.on('error', (err) => {
+      if (err && err.code === 'E_ABORT') {
+        finish(reject, err)
+        return
+      }
+      finish(reject, new SzlmDuidError('无法连接设备标识服务'))
+    })
     req.write(body)
     req.end()
   })
+}
+
+function abortAll() {
+  const err = Object.assign(new SzlmDuidError('设备标识请求已取消'), { code: 'E_ABORT' })
+  sessionAbort.abort(err)
+  sessionAbort = new AbortController()
+  for (const req of [...activeRequests]) {
+    try {
+      req.destroy(err)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 async function fetchDuid({
@@ -288,7 +330,8 @@ async function fetchDuid({
     let raw
     try {
       raw = await sender(new URL(`https://${host}${path}`), body)
-    } catch {
+    } catch (err) {
+      if (err && err.code === 'E_ABORT') throw err
       if (host === PRIMARY_HOST) continue
       throw new SzlmDuidError('无法连接设备标识服务，请检查网络后稍后重试')
     }
@@ -317,4 +360,5 @@ module.exports = {
   encodeReport,
   decodeId,
   fetchDuid,
+  abortAll,
 }

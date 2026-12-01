@@ -137,4 +137,39 @@ describe('api auto szlm duid and captcha rotation', () => {
     await expect(api3.acquireDuid()).rejects.toThrow(/可再次获取时间/)
     expect(duidSeq).toBe(3)
   })
+
+  it('captures only SESSID from multiple set-cookie headers and encodes pageDataList id', async () => {
+    const capturedHeaders = []
+    const capturedQueries = []
+    const store = makeMemoryStore({
+      ...signerMod.createDevice(() => 0.5, 1704067200000),
+      identityMode: 'custom-szlm',
+      szlmId: 'DUcustom00000000000000000000000001',
+    })
+    const mockSigner = { getToken: async () => 'v3mocktoken', clear: () => {} }
+    const api = apiMod.createApi({
+      store,
+      signer: mockSigner,
+      requestFn: async (opts) => {
+        capturedHeaders.push(opts.headers)
+        capturedQueries.push(opts.query)
+        return {
+          headers: {
+            'set-cookie': [
+              'uid=999; Path=/',
+              'SESSID=abc123; Path=/; HttpOnly',
+              'other=ignored; Path=/',
+            ],
+          },
+          data: { data: [] },
+        }
+      },
+    })
+
+    await api.pageDataList({ preset: 'apkComments', id: '12&evil=1', sort: 'popular' })
+    expect(capturedQueries[0].url).toBe('/page?url=/feed/apkCommentList?id=12%26evil%3D1&sort=popular')
+
+    await api.feedDetail({ id: '100' })
+    expect(capturedHeaders[1].Cookie).toBe('SESSID=abc123')
+  })
 })

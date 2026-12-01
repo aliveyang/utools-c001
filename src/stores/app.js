@@ -79,6 +79,9 @@ export function closeImage() {
 }
 
 export function confirmDialog(message) {
+  if (appState.confirm) {
+    resolveConfirm(false)
+  }
   return new Promise((resolve) => {
     appState.confirm = { message: String(message || ''), resolve }
   })

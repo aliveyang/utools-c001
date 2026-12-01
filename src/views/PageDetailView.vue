@@ -9,7 +9,8 @@ import EmptyState from '../components/EmptyState.vue'
 import { api } from '../api/client.js'
 import { businessError } from '../utils/errors.js'
 import { createPaginator } from '../utils/paginator.js'
-import { openDetail, setDetailTitle } from '../stores/app.js'
+import { setDetailTitle } from '../stores/app.js'
+import { openTarget } from '../utils/navigation.js'
 
 const props = defineProps({
   pageKey: { type: String, required: true },
@@ -58,12 +59,7 @@ function extractSubTabs(list) {
 }
 
 function open(target) {
-  if (!target) return
-  if (target.type === 'search') {
-    router.push({ path: '/search', query: { q: target.keyword } })
-    return
-  }
-  openDetail(target)
+  openTarget(target, router)
 }
 
 async function load() {

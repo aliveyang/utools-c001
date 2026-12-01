@@ -1,5 +1,6 @@
 'use strict'
 
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -49,22 +50,19 @@ function readJson(file, fallback) {
 function writeJson(file, data) {
   ensureDir(path.dirname(file))
   const text = JSON.stringify(data, null, 2)
-  const tmp = file + '.tmp'
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
   fs.writeFileSync(tmp, text, { mode: 0o600 })
   try {
     fs.renameSync(tmp, file)
   } catch {
     fs.writeFileSync(file, text, { mode: 0o600 })
+  } finally {
     try {
-      fs.unlinkSync(tmp)
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
     } catch {
       // ignore
     }
   }
-}
-
-function safeKey(key) {
-  return String(key).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)
 }
 
 function createStore({ createDevice } = {}) {

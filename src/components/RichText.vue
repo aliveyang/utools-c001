@@ -1,20 +1,18 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { sanitizeHtml } from '../utils/rich-text.js'
-import { classifyLink, detailKey } from '../utils/links.js'
+import { openLink } from '../utils/navigation.js'
 import { loadImage, releaseImage, retainImage } from '../utils/image-cache.js'
 import { whenNearViewport } from '../utils/lazy.js'
 import { imagePlaceholder } from '../utils/placeholder.js'
-import { confirmDialog, openImage, showToast } from '../stores/app.js'
-import { api } from '../api/client.js'
+import { openImage } from '../stores/app.js'
 
 const props = defineProps({
   html: { type: String, default: '' },
   maxLines: { type: Number, default: 0 },
 })
 
-const route = useRoute()
 const router = useRouter()
 
 const root = ref(null)
@@ -119,10 +117,15 @@ async function onClick(event) {
       fetchInlineImage(image, failedSrc, renderSequence)
       return
     }
-    if (!image.getAttribute('src') || image.hasAttribute('data-origin')) return
+    if (!image.getAttribute('src') || image.hasAttribute('data-origin') || image.hasAttribute('data-loading')) return
 
     const images = [...(root.value?.querySelectorAll('img') || [])]
-      .filter((item) => item.getAttribute('src') && !item.hasAttribute('data-origin') && !item.hasAttribute('data-failed-src'))
+      .filter((item) => (
+        item.getAttribute('src') &&
+        !item.hasAttribute('data-origin') &&
+        !item.hasAttribute('data-loading') &&
+        !item.hasAttribute('data-failed-src')
+      ))
     const urls = images.map((item) => item.getAttribute('data-full') || item.getAttribute('src'))
     const index = images.indexOf(image)
     openImage(urls, index >= 0 ? index : 0)
@@ -134,38 +137,21 @@ async function onClick(event) {
   event.preventDefault()
   event.stopPropagation()
   const href = anchor.getAttribute('href')
-  const info = classifyLink(href)
+  await openLink(href, router)
+}
 
-  if (info.kind === 'internal') {
-    if (info.target.type === 'search') {
-      router.push({ path: '/search', query: { q: info.target.keyword } })
-      return
-    }
-    const key = detailKey(info.target)
-    // 站内链接优先留在当前列表上下文（首页/搜索），其它页面回首页。
-    const base = route.path.startsWith('/home') || route.path.startsWith('/search')
-      ? route.path
-      : '/home/top'
-    router.push({ path: base, query: { ...route.query, detail: key } })
-    return
-  }
-
-  if (info.kind === 'external') {
-    if (!(await confirmDialog('在浏览器打开该链接？\n' + info.url))) return
-    try {
-      await api.openExternal(info.url)
-    } catch (error) {
-      showToast(error.message || '打开失败', 'error')
-    }
-    return
-  }
-
-  showToast('不支持的链接')
+function onAuxClick(event) {
+  if (event.button !== 1) return
+  const anchor = event.target.closest('a')
+  if (!anchor) return
+  event.preventDefault()
+  event.stopPropagation()
+  openLink(anchor.getAttribute('href'), router)
 }
 </script>
 
 <template>
-  <div ref="root" class="rich-text" :style="clampStyle" v-html="rendered" @click="onClick"></div>
+  <div ref="root" class="rich-text" :style="clampStyle" v-html="rendered" @click="onClick" @auxclick="onAuxClick"></div>
 </template>
 
 <style scoped>

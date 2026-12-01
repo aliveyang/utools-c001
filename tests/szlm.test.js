@@ -160,6 +160,20 @@ describe('szlm fetchDuid', () => {
     ).rejects.toSatisfy((err) => !String(err.message).includes('secret'))
     expect(calls).toBe(2)
   })
+
+  it('stops immediately without fallback when aborted', async () => {
+    let calls = 0
+    await expect(
+      szlm.fetchDuid({
+        seed: SEED,
+        post: async () => {
+          calls += 1
+          throw Object.assign(new szlm.SzlmDuidError('设备标识请求已取消'), { code: 'E_ABORT' })
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'E_ABORT' })
+    expect(calls).toBe(1)
+  })
 })
 
 describe('parseOfficialIdentity', () => {

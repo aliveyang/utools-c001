@@ -36,7 +36,7 @@ function openUser(uid = props.reply && props.reply.uid) {
       class="avatar"
       kind="avatar"
       :src="reply.userAvatar"
-      @click.stop="openUser"
+      @click.stop="openUser()"
     />
     <div class="reply-main">
       <div class="reply-meta">

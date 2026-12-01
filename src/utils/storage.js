@@ -1,44 +1,88 @@
 const PREFIX = 'c001.'
+export const MAX_DOC_BYTES = 850 * 1024
 
 function hasUtoolsStorage() {
   return typeof utools !== 'undefined' && utools && utools.dbStorage
 }
 
-function readRaw(key) {
-  if (hasUtoolsStorage()) return utools.dbStorage.getItem(PREFIX + key)
+function readRawFull(fullKey) {
+  if (hasUtoolsStorage()) return utools.dbStorage.getItem(fullKey)
   try {
-    return localStorage.getItem(PREFIX + key)
+    return localStorage.getItem(fullKey)
   } catch {
     return null
   }
 }
 
-function writeRaw(key, value) {
+function writeRawFull(fullKey, value) {
   if (hasUtoolsStorage()) {
-    utools.dbStorage.setItem(PREFIX + key, value)
+    utools.dbStorage.setItem(fullKey, value)
+    return
+  }
+  localStorage.setItem(fullKey, value)
+}
+
+function removeRawFull(fullKey) {
+  if (hasUtoolsStorage()) {
+    utools.dbStorage.removeItem(fullKey)
     return
   }
   try {
-    localStorage.setItem(PREFIX + key, value)
+    localStorage.removeItem(fullKey)
   } catch {
-    // ignore quota errors
+    // ignore
   }
+}
+
+function parseStored(raw, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback
+  return typeof raw === 'string' ? JSON.parse(raw) : raw
+}
+
+function utf8ByteLength(text) {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+  if (typeof Blob !== 'undefined') return new Blob([text]).size
+  return text.length * 2
 }
 
 export function storageGet(key, fallback) {
   try {
-    const raw = readRaw(key)
-    if (raw === null || raw === undefined || raw === '') return fallback
-    return typeof raw === 'string' ? JSON.parse(raw) : raw
+    return parseStored(readRawFull(PREFIX + key), fallback)
+  } catch {
+    return fallback
+  }
+}
+
+export function storageGetRawKey(fullKey, fallback) {
+  try {
+    return parseStored(readRawFull(fullKey), fallback)
   } catch {
     return fallback
   }
 }
 
 export function storageSet(key, value) {
+  let text
   try {
-    writeRaw(key, JSON.stringify(value))
+    text = JSON.stringify(value)
   } catch {
-    // dbStorage 单文档超过 1MB 或空间不足时静默失败，由调用方决定是否提示
+    return { ok: false, error: '数据序列化失败' }
   }
+  if (utf8ByteLength(text) > MAX_DOC_BYTES) {
+    return { ok: false, error: '数据超出单条存储上限' }
+  }
+  try {
+    writeRawFull(PREFIX + key, text)
+    return { ok: true }
+  } catch {
+    return { ok: false, error: '本地存储写入失败' }
+  }
+}
+
+export function storageRemove(key) {
+  removeRawFull(PREFIX + key)
+}
+
+export function storageRemoveRawKey(fullKey) {
+  removeRawFull(fullKey)
 }
