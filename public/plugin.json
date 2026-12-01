@@ -1,0 +1,42 @@
+{
+  "main": "index.html",
+  "preload": "preload.js",
+  "logo": "logo.png",
+  "pluginSetting": {
+    "single": true,
+    "height": 640
+  },
+  "development": {
+    "main": "http://localhost:5173"
+  },
+  "features": [
+    {
+      "code": "home",
+      "description": "C001 - 酷安浏览（非官方）",
+      "cmds": [
+        "酷安",
+        "c001"
+      ]
+    },
+    {
+      "code": "search",
+      "description": "搜索酷安动态 / 应用 / 用户 / 话题",
+      "cmds": [
+        "酷安搜索"
+      ]
+    },
+    {
+      "code": "open-link",
+      "description": "识别并打开酷安链接",
+      "cmds": [
+        {
+          "type": "regex",
+          "label": "查看酷安内容",
+          "match": "/^(?:https?:\\/\\/(?:www\\.)?coolapk\\.com\\/(?:feed|apk|game|t|u)\\/\\S+|coolmarket:\\/\\/\\S+)$/i",
+          "minLength": 10,
+          "maxLength": 2048
+        }
+      ]
+    }
+  ]
+}

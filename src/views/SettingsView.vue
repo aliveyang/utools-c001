@@ -1,0 +1,230 @@
+<script setup>
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '../api/client.js'
+import { prefs, setPref } from '../stores/prefs.js'
+import { confirmDialog, showToast } from '../stores/app.js'
+import { clearFeedCache } from '../stores/feed-cache.js'
+import { clearFavorites, clearHistory } from '../utils/library.js'
+import { clearImageCache } from '../utils/image-cache.js'
+
+const router = useRouter()
+const meta = ref(null)
+
+const tabs = [
+  { key: 'top', label: '头条' },
+  { key: 'rank', label: '热榜' },
+  { key: 'topic', label: '话题' },
+  { key: 'product', label: '数码' },
+  { key: 'coolPic', label: '酷图' },
+]
+
+async function loadMeta() {
+  try {
+    meta.value = await api.meta()
+  } catch {
+    meta.value = null
+  }
+}
+
+async function clearCache() {
+  try {
+    await api.clearCache()
+    clearImageCache()
+    clearFeedCache()
+    showToast('缓存已清理')
+  } catch (error) {
+    showToast(error.message || '清理失败', 'error')
+  }
+}
+
+async function resetDevice() {
+  if (!(await confirmDialog('重置设备指纹？将重新生成 X-App-Device 与请求签名。'))) return
+  try {
+    meta.value = await api.resetDevice()
+    showToast('设备参数已重置')
+  } catch (error) {
+    showToast(error.message || '重置失败', 'error')
+  }
+}
+
+async function wipeFavorites() {
+  if (!(await confirmDialog('清空全部本地收藏？'))) return
+  clearFavorites()
+  showToast('已清空收藏')
+}
+
+async function wipeHistory() {
+  if (!(await confirmDialog('清空全部浏览历史？'))) return
+  clearHistory()
+  showToast('已清空历史')
+}
+
+onMounted(loadMeta)
+</script>
+
+<template>
+  <section class="view-column">
+    <div class="view-head">
+      <h2>设置</h2>
+      <span class="muted">模拟客户端 {{ meta?.version || '13.4.1' }}</span>
+    </div>
+
+    <div class="view-scroll">
+      <div class="settings-body">
+        <section class="settings-section panel">
+          <h3>外观</h3>
+          <label class="row">
+            <span>主题</span>
+            <select class="input" :value="prefs.theme" @change="setPref('theme', $event.target.value)">
+              <option value="auto">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </label>
+          <label class="row">
+            <span>字号 {{ prefs.fontSize }}px</span>
+            <input
+              class="range"
+              type="range"
+              min="12"
+              max="18"
+              step="1"
+              :value="prefs.fontSize"
+              @input="setPref('fontSize', Number($event.target.value))"
+            />
+          </label>
+          <label class="row">
+            <span>默认首页</span>
+            <select class="input" :value="prefs.defaultTab" @change="setPref('defaultTab', $event.target.value)">
+              <option v-for="tab in tabs" :key="tab.key" :value="tab.key">{{ tab.label }}</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="settings-section panel">
+          <h3>数据与隐私</h3>
+          <div class="row">
+            <div>
+              <strong>清理临时缓存</strong>
+              <p class="muted">清理插件内存中的图片、列表与频道缓存，不影响收藏与历史。</p>
+            </div>
+            <button class="btn" type="button" @click="clearCache">清理</button>
+          </div>
+          <div class="row">
+            <div>
+              <strong>重置设备参数</strong>
+              <p class="muted">重新生成设备码与签名，用于接口异常时排查。</p>
+            </div>
+            <button class="btn" type="button" @click="resetDevice">重置</button>
+          </div>
+          <div class="row">
+            <div>
+              <strong>收藏与浏览历史</strong>
+              <p class="muted">保存在 uTools 数据库（可随 uTools 账号云同步），不会上传至第三方。</p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" @click="wipeFavorites">清空收藏</button>
+              <button class="btn" type="button" @click="wipeHistory">清空历史</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section panel">
+          <h3>关于</h3>
+          <div class="row">
+            <div>
+              <strong>非官方客户端</strong>
+              <p class="muted">C001 与酷安网无隶属关系；接口来自客户端行为，可能随时失效。</p>
+            </div>
+            <button class="btn" type="button" @click="router.push('/about')">详情</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.view-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.view-head {
+  flex: 0 0 54px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+h2 {
+  margin: 0;
+  font-size: 1em;
+}
+
+.view-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settings-body {
+  max-width: 720px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section {
+  padding: 14px 16px;
+}
+
+h3 {
+  margin: 0 0 10px;
+  font-size: 0.92em;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row > div {
+  min-width: 0;
+}
+
+.row strong {
+  font-size: 0.9em;
+}
+
+.row p {
+  margin: 2px 0 0;
+  font-size: 0.78em;
+}
+
+.range {
+  width: 180px;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+</style>
