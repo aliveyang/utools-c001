@@ -6,27 +6,36 @@ const refCounts = new Map()
 const MAX_ENTRIES = 200
 
 function dataUrlToBlob(dataUrl) {
-  const match = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(dataUrl)
+  // 允许 data:image/svg+xml;charset=utf-8,... 这类带额外参数的 URL，不能只认 ;base64。
+  const match = /^data:([^,]*),([\s\S]*)$/.exec(dataUrl)
   if (!match) return null
-  const mime = match[1] || 'image/jpeg'
-  if (match[2]) {
-    const binary = atob(match[3])
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return new Blob([bytes], { type: mime })
+  const meta = match[1]
+  const mime = meta.split(';')[0] || 'image/jpeg'
+  const payload = match[2]
+  try {
+    if (/(^|;)base64(;|$)/i.test(meta)) {
+      const binary = atob(payload)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      return new Blob([bytes], { type: mime })
+    }
+    return new Blob([decodeURIComponent(payload)], { type: mime })
+  } catch {
+    return null
   }
-  return new Blob([decodeURIComponent(match[3])], { type: mime })
 }
 
 function responseToBlobUrl(res) {
   if (!res) return null
-  if (res.bytes) {
-    const blob = new Blob([res.bytes], { type: res.mime || 'image/jpeg' })
-    return URL.createObjectURL(blob)
-  }
-  if (res.dataUrl) {
+  // preload 生产路径返回二进制 bytes；本机联调代理经 JSON 传输只能返回 dataUrl。
+  // 两者都必须可渲染，且不能把 dataUrl 响应里的 bytes 长度当成图片数据。
+  if (typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:')) {
     const blob = dataUrlToBlob(res.dataUrl)
     return blob ? URL.createObjectURL(blob) : null
+  }
+  if (res.bytes instanceof ArrayBuffer || ArrayBuffer.isView(res.bytes)) {
+    const blob = new Blob([res.bytes], { type: res.mime || 'image/jpeg' })
+    return URL.createObjectURL(blob)
   }
   return null
 }

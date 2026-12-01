@@ -69,4 +69,20 @@ describe('signer', () => {
     expect(a).toBe(b)
     expect(b).toBe(c)
   })
+
+  it('applies custom szlmId and deviceCode while rejecting whitespace or control chars', () => {
+    const base = signer.createDevice(() => 0.5, 1704067200123)
+    const withSzlm = signer.applyDeviceIdentity(base, { mode: 'szlm', value: 'CUSTOM_SZLM_123' })
+    expect(withSzlm.szlmId).toBe('CUSTOM_SZLM_123')
+    expect(withSzlm.deviceCode).not.toBe(base.deviceCode)
+    expect(withSzlm.identityMode).toBe('custom-szlm')
+
+    const withCode = signer.applyDeviceIdentity(base, { mode: 'deviceCode', value: 'DIRECT_DEVICE_CODE' })
+    expect(withCode.deviceCode).toBe('DIRECT_DEVICE_CODE')
+    expect(withCode.identityMode).toBe('custom-device')
+
+    expect(() => signer.applyDeviceIdentity(base, { mode: 'szlm', value: 'bad value' })).toThrow()
+    expect(() => signer.applyDeviceIdentity(base, { mode: 'deviceCode', value: 'bad\nvalue' })).toThrow()
+    expect(() => signer.applyDeviceIdentity(base, { mode: 'unknown', value: 'abc' })).toThrow()
+  })
 })

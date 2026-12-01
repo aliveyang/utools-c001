@@ -138,7 +138,8 @@ onBeforeUnmount(() => {
 })
 
 watch(() => appState.refreshTick, () => {
-  if (props.listenGlobalRefresh) handleRefresh()
+  // 首页/搜索被 KeepAlive 缓存时 DOM 会移出文档；隐藏页不应因顶栏刷新而预取。
+  if (props.listenGlobalRefresh && rootRef.value?.isConnected) handleRefresh()
 })
 </script>
 

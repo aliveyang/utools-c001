@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client.js'
 import { prefs, setPref } from '../stores/prefs.js'
@@ -10,6 +10,16 @@ import { clearImageCache } from '../utils/image-cache.js'
 
 const router = useRouter()
 const meta = ref(null)
+const identityMode = ref('szlm')
+const identityValue = ref('')
+const savingIdentity = ref(false)
+
+const identityStatusLabel = computed(() => {
+  const mode = meta.value && meta.value.identityMode
+  if (mode === 'custom-szlm') return '自定义 szlmId'
+  if (mode === 'custom-device') return '自定义 X-App-Device'
+  return '随机生成'
+})
 
 const tabs = [
   { key: 'top', label: '头条' },
@@ -42,9 +52,26 @@ async function resetDevice() {
   if (!(await confirmDialog('重置设备指纹？将重新生成 X-App-Device 与请求签名。'))) return
   try {
     meta.value = await api.resetDevice()
+    identityValue.value = ''
     showToast('设备参数已重置')
   } catch (error) {
     showToast(error.message || '重置失败', 'error')
+  }
+}
+
+async function saveIdentity() {
+  const value = identityValue.value.trim()
+  if (!value || savingIdentity.value) return
+  savingIdentity.value = true
+  try {
+    meta.value = await api.setDeviceIdentity({ mode: identityMode.value, value })
+    identityValue.value = ''
+    clearFeedCache()
+    showToast('自定义设备标识已生效，请刷新动态评论查看')
+  } catch (error) {
+    showToast(error.message || '保存失败', 'error')
+  } finally {
+    savingIdentity.value = false
   }
 }
 
@@ -110,6 +137,38 @@ onMounted(loadMeta)
               <p class="muted">清理插件内存中的图片、列表与频道缓存，不影响收藏与历史。</p>
             </div>
             <button class="btn" type="button" @click="clearCache">清理</button>
+          </div>
+          <div class="row identity-row">
+            <div class="identity-head">
+              <div>
+                <strong>自定义设备标识（可选）</strong>
+                <p class="muted">仅保存在本机且不回显原文，保存后自动清除旧会话缓存。</p>
+              </div>
+              <span class="chip">{{ identityStatusLabel }}</span>
+            </div>
+            <div class="identity-form">
+              <select v-model="identityMode" class="input" aria-label="设备标识类型">
+                <option value="szlm">szlmId</option>
+                <option value="deviceCode">完整 X-App-Device</option>
+              </select>
+              <input
+                v-model="identityValue"
+                class="input identity-input"
+                type="password"
+                autocomplete="off"
+                :placeholder="identityMode === 'szlm' ? '粘贴自有设备 szlmId' : '粘贴完整 X-App-Device'"
+                aria-label="设备标识内容"
+                @keydown.enter.prevent="saveIdentity"
+              />
+              <button
+                class="btn primary"
+                type="button"
+                :disabled="savingIdentity || !identityValue.trim()"
+                @click="saveIdentity"
+              >
+                保存
+              </button>
+            </div>
           </div>
           <div class="row">
             <div>
@@ -226,5 +285,30 @@ h3 {
 .actions {
   display: flex;
   gap: 6px;
+}
+
+.identity-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.identity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.identity-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.identity-input {
+  flex: 1;
+  min-width: 180px;
 }
 </style>

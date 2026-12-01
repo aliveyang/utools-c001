@@ -41,8 +41,15 @@ async function load() {
     if (!res || !res.data) throw new Error('数码吧不存在')
     detail.value = res.data
     if (res.data.title) setDetailTitle(res.data.title)
-    const discussion = tabs.value.findIndex((tab) => String(tab.title || '').includes('讨论'))
-    activeKey.value = 'product:' + (discussion >= 0 ? discussion : 0)
+    // 优先使用服务端 selectedTab（如 feed 对应“讨论”），标题兜底，最后回退首个 Tab。
+    const list = tabs.value
+    const selected = String(res.data.selectedTab || '').trim()
+    // selectedTab 为空时不能参与匹配，否则缺少 page_name 的 Tab 会被误判为默认项。
+    const bySelected = selected
+      ? list.findIndex((tab) => String(tab.page_name || tab.pageName || '') === selected)
+      : -1
+    const byTitle = list.findIndex((tab) => String(tab.title || '').includes('讨论'))
+    activeKey.value = 'product:' + (bySelected >= 0 ? bySelected : byTitle >= 0 ? byTitle : 0)
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载数码吧失败'

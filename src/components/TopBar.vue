@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { appState, backDetail, bumpRefresh, openDetail, showToast } from '../stores/app.js'
+import { appState, backDetail, bumpDetailRefresh, bumpRefresh, openDetail, showToast } from '../stores/app.js'
 import { prefs, setPref } from '../stores/prefs.js'
 import { parseCoolapkTarget } from '../utils/links.js'
 
@@ -77,6 +77,11 @@ function goBack() {
   router.back()
 }
 
+function refreshAll() {
+  bumpRefresh()
+  if (appState.detail) bumpDetailRefresh()
+}
+
 function toggleTheme() {
   setPref('theme', useDark.value ? 'light' : 'dark')
 }
@@ -121,7 +126,7 @@ async function pasteLink() {
     <button class="icon-btn" type="button" title="解析剪贴板中的酷安链接" aria-label="粘贴链接" @click="pasteLink">
       粘贴链接
     </button>
-    <button class="icon-btn" type="button" title="刷新当前列表" aria-label="刷新" @click="bumpRefresh">刷新</button>
+    <button class="icon-btn" type="button" title="刷新当前列表与详情" aria-label="刷新" @click="refreshAll">刷新</button>
     <button class="icon-btn" type="button" title="切换主题" aria-label="切换主题" @click="toggleTheme">
       {{ useDark ? '浅色' : '深色' }}
     </button>

@@ -202,6 +202,13 @@ function validateProductDiscussion(p = {}) {
   }
 }
 
+function validateDeviceIdentity(p = {}) {
+  const mode = pickEnum(p.mode, 'mode', ['szlm', 'deviceCode'], 'szlm')
+  const value = str(p.value, 'value', 512)
+  if (/[\s\x00-\x1f\x7f]/.test(value)) throw argError('value')
+  return { mode, value }
+}
+
 function safeHttpUrl(raw) {
   if (typeof raw !== 'string' || raw.length > 2048) return null
   let url
@@ -225,6 +232,7 @@ const bridge = {
       api.resetDevice()
       return api.meta()
     }),
+    setDeviceIdentity: (p) => bridgeCall(() => api.setDeviceIdentity(validateDeviceIdentity(p))),
   },
   home: {
     feed: (p) => bridgeCall(() => api.homeFeed(validateHomeFeed(p))),

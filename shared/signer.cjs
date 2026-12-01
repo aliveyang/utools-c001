@@ -156,7 +156,27 @@ function createDevice(rand = Math.random, nowMs = Date.now()) {
     ...params,
     deviceCode: buildDeviceCode(params),
     installTime: String(nowMs),
+    identityMode: 'generated',
   }
+}
+
+function applyDeviceIdentity(device, { mode, value } = {}) {
+  if (mode !== 'szlm' && mode !== 'deviceCode') {
+    throw Object.assign(new Error('不支持的设备标识类型'), { code: 'E_ARG' })
+  }
+  if (typeof value !== 'string' || !value || value.length > 512 || /[\s\x00-\x1f\x7f]/.test(value)) {
+    throw Object.assign(new Error('设备标识格式不合法'), { code: 'E_ARG' })
+  }
+  const next = { ...(device || createDevice()) }
+  if (mode === 'szlm') {
+    next.szlmId = value
+    next.deviceCode = buildDeviceCode(next)
+    next.identityMode = 'custom-szlm'
+  } else {
+    next.deviceCode = value
+    next.identityMode = 'custom-device'
+  }
+  return next
 }
 
 function createSigner({ tokenTtlMs = 30000 } = {}) {
@@ -222,5 +242,6 @@ module.exports = {
   buildTokenParts,
   buildAppToken,
   createDevice,
+  applyDeviceIdentity,
   createSigner,
 }

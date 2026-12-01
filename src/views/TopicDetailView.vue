@@ -42,7 +42,15 @@ async function load() {
     if (!res || !res.data) throw new Error('话题不存在')
     detail.value = res.data
     setDetailTitle(res.data.title || props.tag)
-    activeKey.value = 'topic:0'
+    // 服务端用 selectedTab 指定默认 Tab（如“最近回复”）；首个 Tab 可能是品种等非动态列表。
+    const list = Array.isArray(res.data.tabList) ? res.data.tabList.filter((tab) => tab && tab.url) : []
+    const selected = String(res.data.selectedTab || '').trim()
+    // selectedTab 为空时不能参与匹配，否则缺少 page_name 的 Tab 会被误判为默认项。
+    const bySelected = selected
+      ? list.findIndex((tab) => String(tab.page_name || tab.pageName || '') === selected)
+      : -1
+    const byTitle = list.findIndex((tab) => /回复|动态|讨论/.test(String(tab.title || '')))
+    activeKey.value = 'topic:' + (bySelected >= 0 ? bySelected : byTitle >= 0 ? byTitle : 0)
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载话题失败'

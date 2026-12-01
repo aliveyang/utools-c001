@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto')
 const { requestJson } = require('./http.cjs')
+const { applyDeviceIdentity } = require('./signer.cjs')
 const {
   APP_ID,
   CHANNEL,
@@ -168,7 +169,11 @@ function createApi({ store, signer }) {
   }
 
   function meta() {
-    return { version: VERSION_NAME }
+    const device = store.loadDevice()
+    return {
+      version: VERSION_NAME,
+      identityMode: device && device.identityMode ? device.identityMode : 'generated',
+    }
   }
 
   function homeFeed({ tab = 'top', page = 1, firstItem = null, lastItem = null, firstLaunch = 1 } = {}) {
@@ -390,7 +395,17 @@ function createApi({ store, signer }) {
   function resetDevice() {
     const device = store.resetDevice()
     signer.clear()
+    sessid = ''
     return device
+  }
+
+  function setDeviceIdentity({ mode, value } = {}) {
+    const current = store.loadDevice()
+    const next = applyDeviceIdentity(current, { mode, value })
+    store.saveDevice(next)
+    signer.clear()
+    sessid = ''
+    return meta()
   }
 
   return {
@@ -414,6 +429,7 @@ function createApi({ store, signer }) {
     pageByKey,
     clearCache,
     resetDevice,
+    setDeviceIdentity,
   }
 }
 

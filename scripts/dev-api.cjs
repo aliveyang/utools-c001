@@ -31,6 +31,7 @@ const handlers = {
     api.resetDevice()
     return api.meta()
   },
+  'app.setDeviceIdentity': (p) => api.setDeviceIdentity(p),
   'home.feed': (p) => api.homeFeed(p),
   'home.topicTabs': () => api.topicTabs(),
   'home.topicFeed': (p) => api.topicFeed(p),
@@ -48,7 +49,11 @@ const handlers = {
   'topic.discussions': (p) => api.topicDiscussions(p),
   'page.dataList': (p) => api.pageDataList(p),
   'page.byKey': (p) => api.pageByKey(p),
-  'misc.image': (p) => images.getImage(p.url, { thumb: Boolean(p.thumb) }),
+  // JSON 无法承载 Uint8Array；联调只回传 dataUrl，与 preload 的 dataUrl/bytes 二选一契约一致。
+  'misc.image': async (p) => {
+    const result = await images.getImage(p.url, { thumb: Boolean(p.thumb) })
+    return { dataUrl: result.dataUrl, mime: result.mime }
+  },
   'settings.clearCache': () => {
     api.clearCache()
     store.clearCache()

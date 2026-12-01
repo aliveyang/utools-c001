@@ -189,6 +189,12 @@ export const topicDetail = {
   message: '<p>黑鲨游戏手机话题简介。</p>',
   follow: '12.3万',
   url: '/t/%E9%BB%91%E9%B2%A8%E6%B8%B8%E6%88%8F%E6%89%8B%E6%9C%BA',
+  selectedTab: 'lastupdate_desc',
+  tabList: [
+    { title: '品种', url: '#/mock/tagList', page_name: 'Top' },
+    { title: '最近回复', url: '#/mock/feedList?listType=lastupdate_desc', page_name: 'lastupdate_desc' },
+    { title: '最新发布', url: '#/mock/feedList?listType=dateline_desc', page_name: 'dateline_desc' },
+  ],
 }
 
 export const productDetail = {
@@ -196,6 +202,12 @@ export const productDetail = {
   title: '手机',
   logo: svg('手机', '#2563eb', 120, 120),
   message: '<p>数码吧简介。</p>',
+  selectedTab: 'feed',
+  tabList: [
+    { title: '参数', url: '/page?url=/mock/product/main', page_name: 'main' },
+    { title: '讨论', url: '/page?url=/mock/product/feed', page_name: 'feed' },
+    { title: '点评', url: '/page?url=/mock/product/rating', page_name: 'rating' },
+  ],
 }
 
 export const topicTabs = [

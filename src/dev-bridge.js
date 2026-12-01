@@ -82,8 +82,12 @@ function install() {
 
   const bridge = {
     app: {
-      meta: () => call('app.meta', {}, () => ({ version: 'dev' })),
-      resetDevice: () => call('app.resetDevice', {}, () => ({ version: 'dev' })),
+      meta: () => call('app.meta', {}, () => ({ version: 'dev', identityMode: 'generated' })),
+      resetDevice: () => call('app.resetDevice', {}, () => ({ version: 'dev', identityMode: 'generated' })),
+      setDeviceIdentity: (params) => call('app.setDeviceIdentity', params, ({ mode } = {}) => ({
+        version: 'dev',
+        identityMode: mode === 'deviceCode' ? 'custom-device' : 'custom-szlm',
+      })),
     },
     home: {
       feed: (params) => call('home.feed', params, ({ page = 1 } = {}) => ({

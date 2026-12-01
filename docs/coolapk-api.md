@@ -541,6 +541,7 @@ Step 4  GET  api2.coolapk.com/v6/user/profile?uid=<uid>         （已登录 Coo
 - 域名：**api2**
 - 参数：`tag`（string）
 - 返回：`FeedContentResponse`；`data.tabList` 通常包含 `{ title, url, page_name, entityType, entityId }`。
+- 默认 Tab：`data.selectedTab` 给出默认 Tab 的 `page_name`（实测话题为 `lastupdate_desc`）。C001 优先按它匹配 `page_name`/`pageName`，缺失时回退到标题含“回复/动态/讨论”的 Tab，再回退首个。
 - 话题讨论列表：对选中的 `tab.url` 调用 `GET /v6/page/dataList?url={tab.url}&title={tab.title}&page={page}&lastItem={lastItem}`。实测这些 `dataList` 可匿名读取，不走验证码。
 - C001 对应桥接：`topic.detail` + `topic.discussions({ tag, tabKey })`。
 
@@ -549,8 +550,9 @@ Step 4  GET  api2.coolapk.com/v6/user/profile?uid=<uid>         （已登录 Coo
 - 域名：api
 - 参数：`id`（string）
 - 返回：`FeedContentResponse`；`data.tabList` 通常包含“参数 / 讨论 / 点评 / 图文 / 问答”等 Tab。
+- 默认 Tab：`data.selectedTab` 实测为 `feed`（讨论）。C001 优先按它匹配 `page_name`/`pageName`，缺失时回退到标题含“讨论”的 Tab。
 - 数码讨论列表：同样对 `tab.url` 调用 `GET /v6/page/dataList`；C001 对应桥接 `product.discussions({ id, tabKey })`。
-- 注意：`tabList[0]` 往往是“参数”页，默认从 `tabKey: 'product:1'`（讨论）开始。
+- 注意：`tabList[0]` 往往是“参数”页，默认不应固定取第 0 个 Tab。
 
 #### 6.5.3 应用评论列表（P0，经 `dataList`）
 
@@ -773,7 +775,7 @@ data.uploadPrepareInfo: {
 | `feed` | object | 动态引用 `{id,uid,username,message,pic,url}` |
 | `targetRow` | object | `{id,logo,title,url,entityType,targetType}` |
 | `relationRows` | array | `{id,logo,title,url,entityType}` |
-| `tabList` | array | `{title,url,pageName,entityType,entityId}` |
+| `tabList` | array | `{title,url,page_name,entityType,entityId}`（部分模型字段写作 `pageName`，消费端应同时兼容） |
 | `homeTabCardRows` | array | `{entityType,entityTemplate,title,url,entities,entityId}` |
 | `entities` | array | 卡片内实体列表（结构见 §7.6） |
 

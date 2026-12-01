@@ -32,6 +32,7 @@ async function call(path, args) {
 export const api = {
   meta: () => call('app.meta'),
   resetDevice: () => call('app.resetDevice'),
+  setDeviceIdentity: (params) => call('app.setDeviceIdentity', params),
   homeFeed: (params) => call('home.feed', params),
   topicTabs: () => call('home.topicTabs'),
   topicFeed: (params) => call('home.topicFeed', params),
