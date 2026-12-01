@@ -83,6 +83,7 @@ function install() {
   const bridge = {
     app: {
       meta: () => call('app.meta', {}, () => ({ version: 'dev', identityMode: 'generated' })),
+      acquireDuid: () => call('app.acquireDuid', {}, () => ({ version: '16.2.0', identityMode: 'auto-szlm', szlmAcquiredAt: Date.now() })),
       resetDevice: () => call('app.resetDevice', {}, () => ({ version: 'dev', identityMode: 'generated' })),
       setDeviceIdentity: (params) => call('app.setDeviceIdentity', params, ({ mode } = {}) => ({
         version: 'dev',

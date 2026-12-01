@@ -75,8 +75,14 @@ function str(value, name, max = 300) {
   return value
 }
 
+function idStr(value, name, max = 40) {
+  if (typeof value === 'number' && Number.isFinite(value)) value = String(value)
+  return str(value, name, max)
+}
+
 function optStr(value, name, max = 500) {
   if (value === undefined || value === null || value === '') return null
+  if (typeof value === 'number' && Number.isFinite(value)) value = String(value)
   if (typeof value !== 'string' || value.length > max) throw argError(name)
   return value
 }
@@ -118,12 +124,12 @@ function validateTopicFeed(p = {}) {
 }
 
 function validateFeedDetail(p = {}) {
-  return { id: str(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40) }
+  return { id: idStr(p.id, 'id', 40), rid: optStr(p.rid, 'rid', 40) }
 }
 
 function validateReplies(p = {}) {
   return {
-    id: str(p.id, 'id', 40),
+    id: idStr(p.id, 'id', 40),
     listType: pickEnum(p.listType, 'listType', ['', 'lastupdate_desc', 'dateline_desc', 'popular'], ''),
     page: int(p.page || 1, 'page'),
     firstItem: optStr(p.firstItem, 'firstItem'),
@@ -137,8 +143,9 @@ function validateReplies(p = {}) {
 
 function validateReply2(p = {}) {
   return {
-    id: str(p.id, 'id', 40),
+    id: idStr(p.id, 'id', 40),
     page: int(p.page || 1, 'page'),
+    firstItem: optStr(p.firstItem, 'firstItem'),
     lastItem: optStr(p.lastItem, 'lastItem'),
   }
 }
@@ -157,11 +164,11 @@ function validateSearch(p = {}) {
 }
 
 function validateUid(p = {}) {
-  return { uid: str(p.uid, 'uid', 40) }
+  return { uid: idStr(p.uid, 'uid', 40) }
 }
 
 function validateUserFeeds(p = {}) {
-  return { uid: str(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem') }
+  return { uid: idStr(p.uid, 'uid', 40), page: int(p.page || 1, 'page'), lastItem: optStr(p.lastItem, 'lastItem') }
 }
 
 function validatePageDataList(p = {}) {
@@ -204,6 +211,10 @@ function validateProductDiscussion(p = {}) {
 
 function validateDeviceIdentity(p = {}) {
   const mode = pickEnum(p.mode, 'mode', ['szlm', 'deviceCode'], 'szlm')
+  if (mode === 'szlm') {
+    const value = str(p.value, 'value', 32768)
+    return { mode, value }
+  }
   const value = str(p.value, 'value', 512)
   if (/[\s\x00-\x1f\x7f]/.test(value)) throw argError('value')
   return { mode, value }
@@ -228,6 +239,7 @@ function bridgeCall(fn) {
 const bridge = {
   app: {
     meta: () => bridgeCall(() => api.meta()),
+    acquireDuid: () => bridgeCall(() => api.acquireDuid()),
     resetDevice: () => bridgeCall(() => {
       api.resetDevice()
       return api.meta()

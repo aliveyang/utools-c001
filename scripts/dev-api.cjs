@@ -8,7 +8,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const dataDir = path.join(os.tmpdir(), 'c001-dev-data')
+const dataDir = path.join(os.homedir(), '.c001-dev')
 fs.mkdirSync(dataDir, { recursive: true })
 
 global.utools = {
@@ -27,6 +27,7 @@ const api = createApi({ store, signer })
 
 const handlers = {
   'app.meta': () => api.meta(),
+  'app.acquireDuid': () => api.acquireDuid(),
   'app.resetDevice': () => {
     api.resetDevice()
     return api.meta()

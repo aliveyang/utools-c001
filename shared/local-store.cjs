@@ -12,7 +12,8 @@ function getLocalRoot() {
   const api = getUtools()
   try {
     if (api && typeof api.getPluginLocalDataPath === 'function') {
-      return api.getPluginLocalDataPath()
+      const p = api.getPluginLocalDataPath()
+      if (typeof p === 'string' && p.trim()) return p.trim()
     }
   } catch {
     // fall through
@@ -24,7 +25,8 @@ function getTempRoot() {
   const api = getUtools()
   try {
     if (api && typeof api.getPluginTempPath === 'function') {
-      return api.getPluginTempPath()
+      const p = api.getPluginTempPath()
+      if (typeof p === 'string' && p.trim()) return p.trim()
     }
   } catch {
     // fall through
@@ -99,8 +101,12 @@ function createStore({ createDevice } = {}) {
 
   function resetDevice() {
     if (typeof createDevice !== 'function') throw new Error('设备参数未初始化')
+    const prev = readJson(deviceFile(), null) || deviceCache
     const device = createDevice()
     device.installTime = String(Date.now())
+    if (prev && Array.isArray(prev.szlmAttempts)) {
+      device.szlmAttempts = prev.szlmAttempts.filter((t) => Number.isFinite(t))
+    }
     saveDevice(device)
     return device
   }

@@ -44,6 +44,30 @@ describe('signer', () => {
     expect(token.includes('=')).toBe(false)
   })
 
+  it('builds v3 tokens matching official reference vectors', async () => {
+    const vectors = [
+      {
+        device: 'synthetic-test-device',
+        timestamp: 1770000000,
+        token: 'v3JDJ5JDA0JE5qazRNREJsT0RBdk16VXhZemxsTnVOeS96WDhRWDE5NXNheklDN05mbE1ZRy9EaDN4cEhP',
+      },
+      {
+        device: 'synthetic-test-device',
+        timestamp: 1770000099,
+        token: 'v3JDJ5JDA0JE5qazRNREJsWlRNdllUUTFaV1ppWU9zaW9qYzhta0NSeFgvUVlnWjhCbVouTmppMjdBMGku',
+      },
+      {
+        device: 'synthetic-test-device',
+        timestamp: 1791921600,
+        token: 'v3JDJ5JDA0JE5tRmpaVGhrWXpFdlkyUmtaREkxWmVzMnNhSDd3eklCLkEuRG1naEVNc1J6cjNMQjRkVUhH',
+      },
+    ]
+    for (const v of vectors) {
+      const token = await signer.buildAppTokenV3(v.device, { timestamp: v.timestamp, appCode: 2604201 })
+      expect(token).toBe(v.token)
+    }
+  })
+
   it('builds user agent with model, build number and version', () => {
     const ua = signer.buildUserAgent({ ...DEVICE_PARAMS, androidVersion: '14' }, '13.4.1', '2312121')
     expect(ua).toContain('Android 14; M2012K11AC ABCDEF1234567890')
@@ -70,18 +94,37 @@ describe('signer', () => {
     expect(b).toBe(c)
   })
 
-  it('applies custom szlmId and deviceCode while rejecting whitespace or control chars', () => {
+  it('applies custom szlmId, auto-szlm, official OAID text and deviceCode', () => {
     const base = signer.createDevice(() => 0.5, 1704067200123)
     const withSzlm = signer.applyDeviceIdentity(base, { mode: 'szlm', value: 'CUSTOM_SZLM_123' })
     expect(withSzlm.szlmId).toBe('CUSTOM_SZLM_123')
     expect(withSzlm.deviceCode).not.toBe(base.deviceCode)
     expect(withSzlm.identityMode).toBe('custom-szlm')
 
+    const withOfficial = signer.applyDeviceIdentity(base, {
+      mode: 'szlm',
+      value: 'OAID: xxx\nShuzlmID: DUsynthetic0000000000000000000000000AB\n',
+    })
+    expect(withOfficial.szlmId).toBe('DUsynthetic0000000000000000000000000AB')
+    expect(withOfficial.identityMode).toBe('custom-szlm')
+
+    const withAuto = signer.applyDeviceIdentity(base, {
+      mode: 'auto-szlm',
+      value: 'DUsynthetic0000000000000000000000000AB',
+      seed: '0123456789abcdef0123456789abcdef',
+      acquiredAt: 1704067200123,
+    })
+    expect(withAuto.szlmId).toBe('DUsynthetic0000000000000000000000000AB')
+    expect(withAuto.identityMode).toBe('auto-szlm')
+    expect(withAuto.szlmSeed).toBe('0123456789abcdef0123456789abcdef')
+    expect(withAuto.szlmAcquiredAt).toBe(1704067200123)
+
     const withCode = signer.applyDeviceIdentity(base, { mode: 'deviceCode', value: 'DIRECT_DEVICE_CODE' })
     expect(withCode.deviceCode).toBe('DIRECT_DEVICE_CODE')
     expect(withCode.identityMode).toBe('custom-device')
 
     expect(() => signer.applyDeviceIdentity(base, { mode: 'szlm', value: 'bad value' })).toThrow()
+    expect(() => signer.applyDeviceIdentity(base, { mode: 'auto-szlm', value: '0000000000000000' })).toThrow()
     expect(() => signer.applyDeviceIdentity(base, { mode: 'deviceCode', value: 'bad\nvalue' })).toThrow()
     expect(() => signer.applyDeviceIdentity(base, { mode: 'unknown', value: 'abc' })).toThrow()
   })

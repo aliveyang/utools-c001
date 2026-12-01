@@ -16,26 +16,27 @@ describe('paginator', () => {
 
     await paginator.refresh()
     expect(paginator.state.items.map((item) => item.id)).toEqual([1, 2])
-    expect(paginator.state.lastItem).toBe(2)
+    expect(paginator.state.lastItem).toBe('2')
     expect(paginator.state.page).toBe(2)
     expect(paginator.state.end).toBe(false)
 
     await paginator.loadMore()
     expect(paginator.state.items.map((item) => item.id)).toEqual([1, 2, 3])
-    expect(paginator.state.lastItem).toBe(3)
+    expect(paginator.state.lastItem).toBe('3')
 
     await paginator.loadMore()
     expect(paginator.state.end).toBe(true)
   })
 
-  it('captures first item when requested', async () => {
+  it('captures first item and normalizes numeric cursors to strings', async () => {
     const paginator = createPaginator({
-      fetchPage: async () => ({ data: [{ id: 'a' }, { id: 'b' }] }),
+      fetchPage: async () => ({ data: [{ id: 1001 }, { id: 1002 }] }),
       getId: (item) => item.id,
       captureFirstItem: true,
     })
     await paginator.refresh()
-    expect(paginator.state.firstItem).toBe('a')
+    expect(paginator.state.firstItem).toBe('1001')
+    expect(paginator.state.lastItem).toBe('1002')
   })
 
   it('keeps items without ids instead of collapsing them', async () => {

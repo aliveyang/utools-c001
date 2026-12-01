@@ -91,7 +91,7 @@ export function createPaginator({
         for (let i = list.length - 1; i >= 0; i--) {
           const lastId = getId(list[i])
           if (lastId !== undefined && lastId !== null) {
-            state.lastItem = lastId
+            state.lastItem = String(lastId)
             break
           }
         }
@@ -99,7 +99,7 @@ export function createPaginator({
           for (const item of list) {
             const firstId = getId(item)
             if (firstId !== undefined && firstId !== null) {
-              state.firstItem = firstId
+              state.firstItem = String(firstId)
               break
             }
           }
@@ -149,8 +149,12 @@ export function createPaginator({
     state.error = null
     state.items = snap.items.map(rawItem)
     state.page = snap.page || 1
-    state.lastItem = snap.lastItem ?? null
-    state.firstItem = snap.firstItem ?? null
+    state.lastItem = snap.lastItem !== undefined && snap.lastItem !== null && snap.lastItem !== ''
+      ? String(snap.lastItem)
+      : null
+    state.firstItem = snap.firstItem !== undefined && snap.firstItem !== null && snap.firstItem !== ''
+      ? String(snap.firstItem)
+      : null
     state.firstLaunch = snap.firstLaunch ?? initialFirstLaunch
     state.end = Boolean(snap.end)
     state.capped = Boolean(snap.capped)

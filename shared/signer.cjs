@@ -8,7 +8,13 @@ const {
   VERSION_NAME,
   VERSION_CODE,
   MODE,
+  TOKEN_V3_DATA,
 } = require('./constants.cjs')
+const { validateDuid, parseOfficialIdentity } = require('./szlm.cjs')
+
+const AUTH_BLOB = Buffer.from(TOKEN_V3_DATA.trim(), 'base64')
+const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const SALT_PATTERN = /^[./A-Za-z0-9]{22}$/
 
 const MANUFACTURERS = [
   'Samsung', 'Google', 'Huawei', 'Xiaomi', 'OnePlus', 'Sony', 'LG',
@@ -150,6 +156,35 @@ async function buildAppToken(deviceCode, nowMs) {
   return 'v2' + Buffer.from(hash2y, 'utf8').toString('base64').replace(/=+$/g, '')
 }
 
+async function buildAppTokenV3(deviceCode, { timestamp, appCode = Number(VERSION_CODE) } = {}) {
+  const now = timestamp !== undefined && timestamp !== null
+    ? Math.floor(Number(timestamp))
+    : Math.floor(Date.now() / 1000)
+  const codeNum = Number(appCode) || Number(VERSION_CODE)
+  const md5dev = md5hex(deviceCode)
+
+  for (let offset = 0; offset <= 15; offset++) {
+    const time = now + offset
+    const slot = ((time + codeNum) % 100 + 100) % 100
+    const index = slot * 4 + 0x80
+    const segAscii = AUTH_BLOB.subarray(index, index + 0x80).toString('ascii')
+    const segment = Buffer.from(segAscii, 'base64').toString('utf8')
+    const plain = `${APP_ID}&${segment}&${md5dev}&${time}&${codeNum}`
+    const password = md5hex(Buffer.from(plain, 'utf8').toString('base64'))
+    const source = base64Raw(`${time.toString(16)}/${md5hex(plain)}`).slice(0, 22)
+    if (source.length < 22) continue
+    const charIdx = TOKEN_ALPHABET.indexOf(source[21])
+    if (charIdx < 0) continue
+    const idx21 = ((charIdx - 5) % 64 + 64) % 64
+    const salt = source.slice(0, 21) + TOKEN_ALPHABET[idx21]
+    if (!SALT_PATTERN.test(salt)) continue
+    const hash = await bcrypt.hash(password, `$2a$04$${salt}`)
+    const hash2y = '$2y' + hash.slice(3)
+    return 'v3' + base64Raw(hash2y)
+  }
+  throw new Error('无法生成请求签名，请检查系统时间')
+}
+
 function createDevice(rand = Math.random, nowMs = Date.now()) {
   const params = buildDeviceParams(rand)
   return {
@@ -160,56 +195,88 @@ function createDevice(rand = Math.random, nowMs = Date.now()) {
   }
 }
 
-function applyDeviceIdentity(device, { mode, value } = {}) {
-  if (mode !== 'szlm' && mode !== 'deviceCode') {
+function applyDeviceIdentity(device, { mode, value, seed, acquiredAt } = {}) {
+  if (mode !== 'szlm' && mode !== 'deviceCode' && mode !== 'auto-szlm') {
     throw Object.assign(new Error('不支持的设备标识类型'), { code: 'E_ARG' })
   }
-  if (typeof value !== 'string' || !value || value.length > 512 || /[\s\x00-\x1f\x7f]/.test(value)) {
+  if (typeof value !== 'string' || !value) {
     throw Object.assign(new Error('设备标识格式不合法'), { code: 'E_ARG' })
   }
   const next = { ...(device || createDevice()) }
+  if (mode === 'auto-szlm') {
+    const valid = validateDuid(value)
+    if (!valid) {
+      throw Object.assign(new Error('设备标识格式不合法'), { code: 'E_ARG' })
+    }
+    next.szlmId = valid
+    next.deviceCode = buildDeviceCode(next)
+    next.identityMode = 'auto-szlm'
+    if (typeof seed === 'string' && /^[0-9a-f]{32}$/.test(seed)) {
+      next.szlmSeed = seed
+    }
+    if (acquiredAt !== undefined && acquiredAt !== null) {
+      next.szlmAcquiredAt = Number(acquiredAt)
+    }
+    return next
+  }
+
   if (mode === 'szlm') {
-    next.szlmId = value
+    let resolved
+    if (/^\s*ShuzlmID\s*[:：]/im.test(value)) {
+      resolved = parseOfficialIdentity(value)
+    } else {
+      if (value.length > 512 || /[\s\x00-\x1f\x7f]/.test(value)) {
+        throw Object.assign(new Error('设备标识格式不合法'), { code: 'E_ARG' })
+      }
+      resolved = value
+    }
+    next.szlmId = resolved
     next.deviceCode = buildDeviceCode(next)
     next.identityMode = 'custom-szlm'
-  } else {
-    next.deviceCode = value
-    next.identityMode = 'custom-device'
+    return next
   }
+
+  if (value.length > 512 || /[\s\x00-\x1f\x7f]/.test(value)) {
+    throw Object.assign(new Error('设备标识格式不合法'), { code: 'E_ARG' })
+  }
+  next.deviceCode = value
+  next.identityMode = 'custom-device'
   return next
 }
 
 function createSigner({ tokenTtlMs = 30000 } = {}) {
   let cache = null
   let inflight = null
-  let inflightDevice = ''
+  let inflightKey = ''
   let generation = 0
 
-  async function getToken(device) {
+  async function getToken(device, { appCode = Number(VERSION_CODE) } = {}) {
     const now = Date.now()
     const code = device && device.deviceCode ? String(device.deviceCode) : ''
-    if (cache && cache.deviceCode === code && cache.expiresAt > now) {
+    const codeNum = Number(appCode) || Number(VERSION_CODE)
+    const cacheKey = `${code}:${codeNum}`
+    if (cache && cache.key === cacheKey && cache.expiresAt > now) {
       return cache.token
     }
-    if (inflight && inflightDevice === code) {
+    if (inflight && inflightKey === cacheKey) {
       return inflight
     }
 
     const currentGen = generation
-    const task = buildAppToken(code, now).then((token) => {
-      if (currentGen === generation && inflightDevice === code) {
-        cache = { deviceCode: code, token, expiresAt: Date.now() + tokenTtlMs }
+    const task = buildAppTokenV3(code, { appCode: codeNum }).then((token) => {
+      if (currentGen === generation && inflightKey === cacheKey) {
+        cache = { key: cacheKey, token, expiresAt: Date.now() + tokenTtlMs }
       }
       return token
     }).finally(() => {
       if (inflight === task) {
         inflight = null
-        inflightDevice = ''
+        inflightKey = ''
       }
     })
 
     inflight = task
-    inflightDevice = code
+    inflightKey = cacheKey
     return task
   }
 
@@ -217,7 +284,7 @@ function createSigner({ tokenTtlMs = 30000 } = {}) {
     generation += 1
     cache = null
     inflight = null
-    inflightDevice = ''
+    inflightKey = ''
   }
 
   return { getToken, clear }
@@ -241,6 +308,7 @@ module.exports = {
   buildDeviceCode,
   buildTokenParts,
   buildAppToken,
+  buildAppTokenV3,
   createDevice,
   applyDeviceIdentity,
   createSigner,

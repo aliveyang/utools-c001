@@ -13,12 +13,23 @@ const meta = ref(null)
 const identityMode = ref('szlm')
 const identityValue = ref('')
 const savingIdentity = ref(false)
+const acquiringDuid = ref(false)
 
 const identityStatusLabel = computed(() => {
   const mode = meta.value && meta.value.identityMode
+  if (mode === 'auto-szlm') return '自动获取 (数盟 DUID)'
   if (mode === 'custom-szlm') return '自定义 szlmId'
   if (mode === 'custom-device') return '自定义 X-App-Device'
   return '随机生成'
+})
+
+const acquiredAtLabel = computed(() => {
+  const ts = meta.value && meta.value.szlmAcquiredAt
+  if (!ts) return ''
+  const d = new Date(Number(ts))
+  if (Number.isNaN(d.getTime())) return ''
+  const two = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 })
 
 const tabs = [
@@ -75,6 +86,20 @@ async function saveIdentity() {
   }
 }
 
+async function autoAcquireDuid() {
+  if (acquiringDuid.value) return
+  acquiringDuid.value = true
+  try {
+    meta.value = await api.acquireDuid()
+    clearFeedCache()
+    showToast('已自动获取设备标识，请刷新动态评论查看')
+  } catch (error) {
+    showToast(error.message || '获取失败', 'error')
+  } finally {
+    acquiringDuid.value = false
+  }
+}
+
 async function wipeFavorites() {
   if (!(await confirmDialog('清空全部本地收藏？'))) return
   clearFavorites()
@@ -94,7 +119,7 @@ onMounted(loadMeta)
   <section class="view-column">
     <div class="view-head">
       <h2>设置</h2>
-      <span class="muted">模拟客户端 {{ meta?.version || '13.4.1' }}</span>
+      <span class="muted">模拟客户端 {{ meta?.version || '16.2.0' }}</span>
     </div>
 
     <div class="view-scroll">
@@ -142,7 +167,10 @@ onMounted(loadMeta)
             <div class="identity-head">
               <div>
                 <strong>自定义设备标识（可选）</strong>
-                <p class="muted">仅保存在本机且不回显原文，保存后自动清除旧会话缓存。</p>
+                <p class="muted">
+                  仅保存在本机且不回显原文，保存后自动清除旧会话缓存。
+                  <template v-if="acquiredAtLabel">（上次获取：{{ acquiredAtLabel }}，已持久化在本机）</template>
+                </p>
               </div>
               <span class="chip">{{ identityStatusLabel }}</span>
             </div>
@@ -156,7 +184,7 @@ onMounted(loadMeta)
                 class="input identity-input"
                 type="password"
                 autocomplete="off"
-                :placeholder="identityMode === 'szlm' ? '粘贴自有设备 szlmId' : '粘贴完整 X-App-Device'"
+                :placeholder="identityMode === 'szlm' ? '粘贴 szlmId 或官方酷安复制的 OAID 文本' : '粘贴完整 X-App-Device'"
                 aria-label="设备标识内容"
                 @keydown.enter.prevent="saveIdentity"
               />
@@ -167,6 +195,14 @@ onMounted(loadMeta)
                 @click="saveIdentity"
               >
                 保存
+              </button>
+              <button
+                class="btn"
+                type="button"
+                :disabled="acquiringDuid"
+                @click="autoAcquireDuid"
+              >
+                {{ acquiringDuid ? '获取中…' : '自动获取' }}
               </button>
             </div>
           </div>

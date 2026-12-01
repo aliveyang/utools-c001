@@ -30,11 +30,12 @@ const error = ref('')
 const commentSort = ref('lastupdate_desc')
 const onlyAuthor = ref(false)
 const replySentinel = ref(null)
+const acquiringDuid = ref(false)
 
 let loadSeq = 0
 let unmounted = false
 let replyObserver = null
-const nestedPages = new Map()
+const nestedState = reactive({})
 const nestedLoadingIds = reactive(new Set())
 
 const favorited = computed(() => {
@@ -45,7 +46,7 @@ const favorited = computed(() => {
 const replyPaginator = createPaginator({
   captureFirstItem: true,
   fetchPage: (params) => api.feedReplies({
-    id: props.id,
+    id: String(props.id),
     listType: commentSort.value,
     page: params.page,
     firstItem: params.firstItem,
@@ -108,10 +109,10 @@ const commentNotice = computed(() => {
   const current = replyState.error
   if (!current) return ''
   if (isCaptchaError(current.raw)) {
-    return '酷安评论接口当前要求验证码，本插件不绕过验证。'
+    return '酷安评论接口当前触发人机验证，可尝试刷新设备标识后重试，或在浏览器查看原文评论。'
   }
   if (/升级到新版|评论接口异常/.test(current.message || '')) {
-    return '酷安服务端对当前评论接口启用了新版客户端限制，本插件不绕过风控与验证。'
+    return '酷安服务端对当前评论接口启用了新版客户端限制，可尝试刷新设备标识后重试，或在浏览器查看原文评论。'
   }
   return ''
 })
@@ -141,13 +142,24 @@ watch(
   { flush: 'post' },
 )
 
+function clearNestedState() {
+  for (const key of Object.keys(nestedState)) {
+    delete nestedState[key]
+  }
+  nestedLoadingIds.clear()
+}
+
+function resetAndRefreshReplies() {
+  clearNestedState()
+  refreshReplies()
+}
+
 async function load() {
   const current = ++loadSeq
   loading.value = true
   error.value = ''
   detail.value = null
-  nestedPages.clear()
-  nestedLoadingIds.clear()
+  clearNestedState()
   try {
     const res = await api.feedDetail({ id: props.id, rid: props.rid || null })
     if (unmounted || current !== loadSeq) return
@@ -157,7 +169,7 @@ async function load() {
     const title = res.data.message_title || res.data.username || res.data.userInfo?.username || ''
     if (title) setDetailTitle(title)
     addHistory(detail.value)
-    refreshReplies()
+    resetAndRefreshReplies()
   } catch (err) {
     if (!unmounted && current === loadSeq) {
       error.value = err.message || '加载动态失败'
@@ -171,7 +183,7 @@ async function load() {
 
 function toggleAuthorOnly() {
   onlyAuthor.value = !onlyAuthor.value
-  refreshReplies()
+  resetAndRefreshReplies()
 }
 
 function openTarget(target) {
@@ -254,6 +266,20 @@ async function openOriginalFeed() {
   }
 }
 
+async function refreshDeviceAndReplies() {
+  if (acquiringDuid.value) return
+  acquiringDuid.value = true
+  try {
+    await api.acquireDuid()
+    showToast('已更新设备标识，正在重新加载评论')
+    refreshReplies()
+  } catch (err) {
+    showToast(err.message || '更新设备标识失败', 'error')
+  } finally {
+    acquiringDuid.value = false
+  }
+}
+
 async function copyLink() {
   try {
     await api.copyText('https://www.coolapk.com/feed/' + encodeURIComponent(props.id))
@@ -275,36 +301,83 @@ async function loadMoreNested(reply) {
   if (nestedLoadingIds.has(replyId)) return
   nestedLoadingIds.add(replyId)
 
-  const page = nestedPages.get(replyId) || 1
-  const existing = Array.isArray(reply.replyRows) ? reply.replyRows : []
-  const lastRow = existing.length ? existing[existing.length - 1] : null
-  const lastItem = lastRow && lastRow.id ? String(lastRow.id) : null
+  const state = nestedState[replyId]
+  const page = state ? state.page : 1
+  const firstItem = page > 1 && state ? state.firstItem : null
+  const lastItem = page > 1 && state ? state.lastItem : null
+  const existing = state ? state.rows : (Array.isArray(reply.replyRows) ? reply.replyRows : [])
   const currentSeq = loadSeq
 
   try {
-    const res = await api.reply2Reply({ id: replyId, page, lastItem })
+    const res = await api.reply2Reply({ id: replyId, page, firstItem, lastItem })
     if (unmounted || currentSeq !== loadSeq) return
     if (res && res.message) throw businessError(res)
     const list = Array.isArray(res?.data) ? res.data : []
-    const seen = new Set(existing.map((item) => String(item.id)))
-    const appended = []
-    for (const item of list) {
-      if (item && item.id !== undefined && item.id !== null) {
-        const key = String(item.id)
-        if (seen.has(key)) continue
-        seen.add(key)
+
+    let merged
+    let addedCount = 0
+    if (page === 1 && list.length) {
+      const seen = new Set()
+      merged = []
+      for (const item of list) {
+        if (item && item.id !== undefined && item.id !== null) {
+          const key = String(item.id)
+          if (seen.has(key)) continue
+          seen.add(key)
+        }
+        merged.push(item)
       }
-      appended.push(item)
-    }
-    reply.replyRows = existing.concat(appended)
-    nestedPages.set(replyId, page + 1)
-    const remaining = Number(reply.replyRowsMore || 0) - appended.length
-    if (!appended.length || remaining <= 0) {
-      reply.replyRowsMore = 0
+      for (const item of existing) {
+        if (item && item.id !== undefined && item.id !== null) {
+          const key = String(item.id)
+          if (seen.has(key)) continue
+          seen.add(key)
+        }
+        merged.push(item)
+      }
+      addedCount = merged.length - existing.length
     } else {
-      reply.replyRowsMore = remaining
+      const seen = new Set(existing.map((item) => String(item.id)))
+      const appended = []
+      for (const item of list) {
+        if (item && item.id !== undefined && item.id !== null) {
+          const key = String(item.id)
+          if (seen.has(key)) continue
+          seen.add(key)
+        }
+        appended.push(item)
+      }
+      addedCount = appended.length
+      merged = existing.concat(appended)
     }
-    if (!appended.length && page === 1) showToast('没有更多回复')
+
+    const firstId = list.length && list[0] && list[0].id !== undefined && list[0].id !== null
+      ? String(list[0].id)
+      : null
+    const lastId = list.length && list[list.length - 1] && list[list.length - 1].id !== undefined && list[list.length - 1].id !== null
+      ? String(list[list.length - 1].id)
+      : null
+    const nextFirstItem = page === 1 ? firstId : (state ? state.firstItem : firstId)
+    const nextLastItem = lastId || (state ? state.lastItem : null)
+
+    let nextMore
+    if (!list.length || (page > 1 && addedCount === 0)) {
+      nextMore = 0
+    } else if (Number(reply.replynum) > 0) {
+      nextMore = Math.max(0, Number(reply.replynum) - merged.length)
+    } else {
+      const prevMore = Number(state ? state.more : (reply.replyRowsMore || 0))
+      nextMore = Math.max(0, prevMore - Math.max(0, addedCount))
+    }
+
+    nestedState[replyId] = {
+      rows: merged,
+      more: nextMore,
+      page: page + 1,
+      firstItem: nextFirstItem,
+      lastItem: nextLastItem,
+    }
+    if (!list.length && page === 1) showToast('没有更多回复')
   } catch (err) {
     if (!unmounted && currentSeq === loadSeq) {
       showToast(err.message || '加载回复失败', 'error')
@@ -444,7 +517,7 @@ onBeforeUnmount(() => {
             >
               只看楼主
             </button>
-            <select v-model="commentSort" class="input sort-select" aria-label="评论排序" @change="refreshReplies">
+            <select v-model="commentSort" class="input sort-select" aria-label="评论排序" @change="resetAndRefreshReplies">
               <option value="lastupdate_desc">最新</option>
               <option value="popular">热门</option>
             </select>
@@ -455,7 +528,17 @@ onBeforeUnmount(() => {
           <strong>{{ noticeTitle }}</strong>
           <p class="muted">{{ commentNotice }}</p>
           <p v-if="usingPreview" class="muted">以下为动态详情自带的热门回复预览。</p>
-          <button class="btn notice-btn" type="button" @click="openOriginalFeed">在浏览器查看原文评论</button>
+          <div class="notice-actions">
+            <button
+              class="btn primary notice-btn"
+              type="button"
+              :disabled="acquiringDuid"
+              @click="refreshDeviceAndReplies"
+            >
+              {{ acquiringDuid ? '正在更新…' : '刷新设备标识并重试' }}
+            </button>
+            <button class="btn notice-btn" type="button" @click="openOriginalFeed">在浏览器查看原文评论</button>
+          </div>
         </div>
 
         <ErrorState
@@ -468,6 +551,9 @@ onBeforeUnmount(() => {
           v-for="reply in shownReplies"
           :key="reply.id"
           :reply="reply"
+          :rows="nestedState[String(reply.id)]?.rows ?? null"
+          :more="nestedState[String(reply.id)]?.more ?? null"
+          :loading-more="nestedLoadingIds.has(String(reply.id))"
           @more="loadMoreNested"
         />
         <LoadingState v-if="replyState.loading" text="加载评论…" />
@@ -773,6 +859,12 @@ onBeforeUnmount(() => {
 .captcha-notice p {
   margin: 4px 0 0;
   font-size: 0.82em;
+}
+
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .notice-btn {

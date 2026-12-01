@@ -3,6 +3,7 @@
 const crypto = require('node:crypto')
 const { requestJson } = require('./http.cjs')
 const { applyDeviceIdentity } = require('./signer.cjs')
+const szlmMod = require('./szlm.cjs')
 const {
   APP_ID,
   CHANNEL,
@@ -12,10 +13,12 @@ const {
   VERSION_NAME,
   VERSION_CODE,
   API_VERSION,
-  REPLY_VERSION_NAME,
-  REPLY_VERSION_CODE,
-  REPLY_API_VERSION,
 } = require('./constants.cjs')
+
+const SZLM_SUCCESS_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
+const SZLM_COOLDOWN_MS = 5 * 60 * 1000
+const SZLM_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
+const SZLM_MAX_ATTEMPTS = 3
 
 function normalizeTabs(list) {
   const out = []
@@ -64,10 +67,11 @@ function isSafeInternalPageUrl(raw) {
   return true
 }
 
-function createApi({ store, signer }) {
+function createApi({ store, signer, szlm = szlmMod, clock = Date.now, requestFn = requestJson } = {}) {
   let topicTabCache = null
   let productTabCache = null
   let sessid = ''
+  let duidInflight = null
   // 详情页已经返回 tabList；讨论翻页时复用它，避免每页重复拉详情。
   const topicDetailTabs = new Map()
   const productDetailTabs = new Map()
@@ -116,17 +120,13 @@ function createApi({ store, signer }) {
     sessid = pair
   }
 
-  async function buildHeaders(device, { replyCompat = false } = {}) {
-    const token = await signer.getToken(device)
-    const versionName = replyCompat ? REPLY_VERSION_NAME : VERSION_NAME
-    const versionCode = replyCompat ? REPLY_VERSION_CODE : VERSION_CODE
-    const apiVersion = replyCompat ? REPLY_API_VERSION : API_VERSION
-    const userAgent = replyCompat
-      ? String(device.userAgent || '').replace(
-        /\+CoolMarket\/\S+/,
-        '+CoolMarket/' + versionName + '-' + versionCode + '-' + MODE,
-      )
-      : device.userAgent
+  async function buildHeaders(device) {
+    const token = await signer.getToken(device, { appCode: Number(VERSION_CODE) })
+    const agentSuffix = `+CoolMarket/${VERSION_NAME}-${VERSION_CODE}-${MODE}`
+    const rawUa = String((device && device.userAgent) || '')
+    const userAgent = /\+CoolMarket\/\S+/.test(rawUa)
+      ? rawUa.replace(/\+CoolMarket\/\S+/, agentSuffix)
+      : (rawUa ? `${rawUa} ${agentSuffix}` : agentSuffix)
     const headers = {
       'User-Agent': userAgent,
       'X-Requested-With': REQUEST_WITH,
@@ -134,34 +134,159 @@ function createApi({ store, signer }) {
       'X-Sdk-Locale': LOCALE,
       'X-App-Id': APP_ID,
       'X-App-Token': token,
-      'X-App-Version': versionName,
-      'X-App-Code': versionCode,
-      'X-Api-Version': apiVersion,
+      'X-App-Version': VERSION_NAME,
+      'X-App-Code': VERSION_CODE,
+      'X-Api-Version': API_VERSION,
       'X-App-Device': device.deviceCode,
       'X-Dark-Mode': '0',
       'X-App-Channel': CHANNEL,
       'X-App-Mode': MODE,
-      'X-App-Supported': versionCode,
+      'X-App-Supported': VERSION_CODE,
       'Content-Type': 'application/x-www-form-urlencoded',
     }
     if (sessid) headers.Cookie = sessid
     return headers
   }
 
-  async function apiRequest({
-    host = 'api.coolapk.com',
-    path,
-    method = 'GET',
-    query,
-    form,
-    redirect = 'follow',
-    timeout,
-    replyCompat = false,
-  }) {
+  function recentAttempts(device, now) {
+    const raw = Array.isArray(device && device.szlmAttempts) ? device.szlmAttempts : []
+    const threshold = now - SZLM_ATTEMPT_WINDOW_MS
+    return raw
+      .filter((t) => typeof t === 'number' && Number.isFinite(t) && t > threshold)
+      .sort((a, b) => a - b)
+  }
+
+  function nextAllowedAt(device, now, { respectSuccessInterval = true } = {}) {
+    let next = null
+    const include = (candidate) => {
+      if (candidate > now && (next === null || candidate > next)) {
+        next = candidate
+      }
+    }
+    if (respectSuccessInterval && typeof device.szlmAcquiredAt === 'number' && Number.isFinite(device.szlmAcquiredAt)) {
+      include(device.szlmAcquiredAt + SZLM_SUCCESS_INTERVAL_MS)
+    }
+    const attempts = recentAttempts(device, now)
+    if (attempts.length > 0) {
+      include(attempts[attempts.length - 1] + SZLM_COOLDOWN_MS)
+    }
+    if (attempts.length >= SZLM_MAX_ATTEMPTS) {
+      include(attempts[attempts.length - SZLM_MAX_ATTEMPTS] + SZLM_ATTEMPT_WINDOW_MS)
+    }
+    return next
+  }
+
+  function formatNextAllowed(ts) {
+    const d = new Date(ts)
+    const two = (n) => String(n).padStart(2, '0')
+    return `可再次获取时间：${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+  }
+
+  function acquireDuid({ force = false, rotateSeed = false, respectSuccessInterval = true } = {}) {
+    if (duidInflight) return duidInflight
+    const task = (async () => {
+      const device = store.loadDevice()
+      const now = clock()
+      const blockedUntil = nextAllowedAt(device, now, { respectSuccessInterval })
+      if (blockedUntil !== null) {
+        throw Object.assign(new Error(formatNextAllowed(blockedUntil)), { code: 'E_SZLM_COOLDOWN' })
+      }
+      const seed = !rotateSeed && typeof device.szlmSeed === 'string' && /^[0-9a-f]{32}$/.test(device.szlmSeed)
+        ? device.szlmSeed
+        : szlm.createSeed()
+      const attempts = [...recentAttempts(device, now), now]
+      // 联网前落盘 seed 与尝试记录，确保失败与跨重启均计入冷却。
+      store.saveDevice({
+        ...device,
+        szlmSeed: seed,
+        szlmAttempts: attempts,
+      })
+
+      const id = await szlm.fetchDuid({
+        seed,
+        manufacturer: device.manufacturer || 'Google',
+        model: device.model || 'Pixel 7',
+        androidVersion: device.androidVersion || '13',
+        sdkInt: Number(device.sdkInt) || 33,
+      })
+      const latest = store.loadDevice()
+      const latestMode = latest && latest.identityMode ? latest.identityMode : 'generated'
+      if (!force && (latestMode === 'custom-szlm' || latestMode === 'custom-device')) {
+        return meta()
+      }
+      if (latest.deviceCode !== device.deviceCode && !force) {
+        return meta()
+      }
+      const next = applyDeviceIdentity(latest, {
+        mode: 'auto-szlm',
+        value: id,
+        seed,
+        acquiredAt: clock(),
+      })
+      next.szlmAttempts = attempts
+      store.saveDevice(next)
+      signer.clear()
+      sessid = ''
+      return meta()
+    })().finally(() => {
+      if (duidInflight === task) duidInflight = null
+    })
+    duidInflight = task
+    return task
+  }
+
+  async function ensureDuid() {
     const device = store.loadDevice()
-    const headers = await buildHeaders(device, { replyCompat })
-    const res = await requestJson({ host, path, method, query, form, redirect, timeout, headers })
-    captureSetCookie(res.headers)
+    const mode = device && device.identityMode ? device.identityMode : 'generated'
+    if (mode !== 'generated') return false
+    if (nextAllowedAt(device, clock(), { respectSuccessInterval: false }) !== null) return false
+    try {
+      await acquireDuid({ force: false, rotateSeed: false, respectSuccessInterval: false })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function maybeRotateOnCaptcha(data, requestDeviceCode) {
+    if (!data || data.messageStatus !== 'err_request_captcha_v2') return false
+    const current = store.loadDevice()
+    if (current.deviceCode !== requestDeviceCode) return true
+    const mode = current && current.identityMode ? current.identityMode : 'generated'
+    if (mode !== 'generated' && mode !== 'auto-szlm') return false
+    if (nextAllowedAt(current, clock(), { respectSuccessInterval: true }) !== null) return false
+    try {
+      await acquireDuid({ force: true, rotateSeed: false, respectSuccessInterval: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function apiRequest(opts) {
+    const {
+      host = 'api.coolapk.com',
+      path,
+      method = 'GET',
+      query,
+      form,
+      redirect = 'follow',
+      timeout,
+      _retried = false,
+    } = opts || {}
+    await ensureDuid()
+    const device = store.loadDevice()
+    const headers = await buildHeaders(device)
+    const res = await requestFn({ host, path, method, query, form, redirect, timeout, headers })
+    if (store.loadDevice().deviceCode === device.deviceCode) {
+      captureSetCookie(res.headers)
+    }
+    if (!_retried && res.data && res.data.messageStatus === 'err_request_captcha_v2') {
+      const rotated = await maybeRotateOnCaptcha(res.data, device.deviceCode)
+      if (rotated) {
+        return apiRequest({ ...opts, _retried: true })
+      }
+    }
     if (res.data && res.data.data !== undefined) {
       registerPageLinks(res.data.data)
     }
@@ -173,6 +298,7 @@ function createApi({ store, signer }) {
     return {
       version: VERSION_NAME,
       identityMode: device && device.identityMode ? device.identityMode : 'generated',
+      szlmAcquiredAt: device && device.szlmAcquiredAt ? device.szlmAcquiredAt : null,
     }
   }
 
@@ -258,11 +384,10 @@ function createApi({ store, signer }) {
       host: 'api2.coolapk.com',
       path: '/v6/feed/replyList',
       query: { id, listType, page, firstItem, lastItem, discussMode, feedType, blockStatus, fromFeedAuthor },
-      replyCompat: true,
     })
   }
 
-  function reply2Reply({ id, page = 1, lastItem = null } = {}) {
+  function reply2Reply({ id, page = 1, firstItem = null, lastItem = null } = {}) {
     return apiRequest({
       path: '/v6/feed/replyList',
       query: {
@@ -273,9 +398,9 @@ function createApi({ store, signer }) {
         fromFeedAuthor: 0,
         id,
         page,
+        firstItem,
         lastItem,
       },
-      replyCompat: true,
     })
   }
 
@@ -410,6 +535,7 @@ function createApi({ store, signer }) {
 
   return {
     meta,
+    acquireDuid: () => acquireDuid({ force: true, rotateSeed: false, respectSuccessInterval: false }),
     homeFeed,
     topicTabs,
     topicFeed,
